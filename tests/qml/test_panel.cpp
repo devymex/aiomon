@@ -326,6 +326,115 @@ private slots:
         QTRY_VERIFY(!controller.metrics().value(QStringLiteral("cpuHistory")).toList().isEmpty());
         QVERIFY(controller.metrics().value(QStringLiteral("cpuHistory")).toList().size() <= 120);
     }
+    void settingsRefreshesWeatherAndBrowsedYearHolidays()
+    {
+        class RecordingHttp final : public aiomon::services::HttpClient {
+        public:
+            explicit RecordingHttp(aiomon::services::DataService::Now now) : demo(std::move(now)) {}
+            QList<QUrl> calls;
+            int completed = 0;
+            bool retryHoliday = false;
+            aiomon::app::DemoHttp demo;
+            void get(const QUrl &url, const QByteArray &key, QObject *context, aiomon::services::HttpDone done) override
+            {
+                calls.append(url);
+                auto finish = [this, done = std::move(done)](aiomon::services::HttpResult result) {
+                    done(std::move(result));
+                    ++completed;
+                };
+                if (retryHoliday && url.host() == QStringLiteral("timor.tech")) {
+                    QTimer::singleShot(0, context, [finish = std::move(finish)] { finish({429, {}, "7200", {}}); });
+                } else {
+                    demo.get(url, key, context, std::move(finish));
+                }
+            }
+        };
+        QTemporaryDir dir;
+        const auto paths = aiomon::services::makeAppPaths(dir.path());
+        QString error;
+        QVERIFY(aiomon::services::ensureDataDirectories(paths, &error));
+        auto now = QDateTime::fromString("2026-12-24T10:00:00Z", Qt::ISODate);
+        auto clock = [&] { return now; };
+        RecordingHttp http(clock);
+        auto config = aiomon::services::defaultConfig();
+        config.qWeatherHost = QStringLiteral("demo.re.qweatherapi.com");
+        aiomon::services::Credentials fake{QStringLiteral("fake-refresh-test"), QStringLiteral("refresh")};
+        QVERIFY(aiomon::services::writeCredentials(paths.credentialsFile, fake, &error));
+        DashboardController controller(config.cityName, nullptr,
+            [] { return std::make_unique<aiomon::app::DemoCollector>(); }, true, clock);
+        controller.initialize(paths, config, &http);
+        QTRY_COMPARE(http.completed, 4);
+        controller.checkUpdates();
+        QCOMPARE(http.calls.size(), 4); // Automatic checks reuse the holiday cache.
+        controller.moveMonth(12);
+        QTRY_COMPARE(http.completed, 5);
+        QCOMPARE(http.calls.last().path(), QStringLiteral("/api/holiday/year/2027/"));
+
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{QStringLiteral("dashboard"), QVariant::fromValue(&controller)},
+            {QStringLiteral("desktopIsWindows"), QOperatingSystemVersion::currentType() == QOperatingSystemVersion::Windows}});
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QMetaObject::invokeMethod(window, "openSettings"));
+        auto *settings = window->findChild<QQuickWindow *>(QStringLiteral("aiomon-settings"));
+        QVERIFY(settings);
+        QVERIFY(QTest::qWaitForWindowExposed(settings));
+        auto *refreshButton = settings->findChild<QQuickItem *>(QStringLiteral("settings-refresh-button"));
+        auto *closeButton = settings->findChild<QQuickItem *>(QStringLiteral("settings-close-button"));
+        auto *alwaysOnTop = settings->findChild<QQuickItem *>(QStringLiteral("settings-always-on-top"));
+        QVERIFY(refreshButton); QVERIFY(closeButton); QVERIFY(alwaysOnTop);
+        QCOMPARE(settings->modality(), Qt::WindowModal);
+        QVERIFY(settings->flags().testFlag(Qt::WindowStaysOnTopHint));
+        QVERIFY(!(settings->flags() & Qt::WindowMinimizeButtonHint));
+        QVERIFY(!(settings->flags() & Qt::WindowMaximizeButtonHint));
+        QCOMPARE(settings->minimumWidth(), settings->maximumWidth());
+        QCOMPARE(settings->minimumHeight(), settings->maximumHeight());
+        const auto initialSettingsFlags = settings->flags();
+        QVERIFY(alwaysOnTop->setProperty("checked", true));
+        QTRY_VERIFY(settings->isVisible());
+        QVERIFY(alwaysOnTop->setProperty("checked", false));
+        QTRY_VERIFY(settings->isVisible());
+        QCOMPARE(settings->flags(), initialSettingsFlags);
+        QStringList actions;
+        for (auto *item : refreshButton->parentItem()->childItems()) {
+            const auto text = item->property("text").toString();
+            if (!text.isEmpty()) actions.append(text);
+        }
+        QCOMPARE(actions, (QStringList{QStringLiteral("刷新数据"), QStringLiteral("关闭")}));
+        QCOMPARE(refreshButton->width(), 88);
+        QTRY_COMPARE(refreshButton->mapToScene(QPointF()).x(), 20);
+        QTRY_COMPARE(closeButton->mapToScene(QPointF(closeButton->width(), 0)).x(), 480);
+        QVERIFY(refreshButton->x() + refreshButton->width() < closeButton->x());
+        QTest::mouseClick(settings, Qt::LeftButton, Qt::NoModifier,
+            refreshButton->mapToScene(QPointF(refreshButton->width() / 2, refreshButton->height() / 2)).toPoint());
+        QTRY_COMPARE(http.completed, 6);
+        QCOMPARE(http.calls.last().path(), QStringLiteral("/api/holiday/year/2027/"));
+        // Manual refresh fetches cached holidays, but cannot bypass the weather hour.
+        controller.checkUpdates();
+        QCOMPARE(http.calls.size(), 6);
+
+        now = now.addSecs(3600);
+        http.retryHoliday = true;
+        QVERIFY(QMetaObject::invokeMethod(refreshButton, "click"));
+        QTRY_COMPARE(http.completed, 10);
+        QCOMPARE(http.calls[6].path(), QStringLiteral("/api/holiday/year/2027/"));
+        QVERIFY(http.calls[7].path().contains(QStringLiteral("/daily/")));
+        QVERIFY(http.calls[8].path().contains(QStringLiteral("/hourly/")));
+        QVERIFY(http.calls[9].path().contains(QStringLiteral("/current/")));
+        QVERIFY(QMetaObject::invokeMethod(refreshButton, "click"));
+        QCOMPARE(http.calls.size(), 10); // Both weather limits and holiday Retry-After apply.
+        now = now.addSecs(7200);
+        http.retryHoliday = false;
+        QVERIFY(QMetaObject::invokeMethod(refreshButton, "click"));
+        QTRY_COMPARE(http.completed, 14);
+        QCOMPARE(http.calls[10].path(), QStringLiteral("/api/holiday/year/2027/"));
+        QVERIFY(warnings.isEmpty());
+        settings->close();
+        window->hide();
+    }
     void settingsApplyWithoutNetwork()
     {
         QTemporaryDir dir;

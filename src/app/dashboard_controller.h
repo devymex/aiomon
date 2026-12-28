@@ -88,7 +88,7 @@ public slots:
     void startWindowMove();
     void nextDisk();
     void checkUpdates();
-    void reloadHolidays();
+    void refreshData();
     bool applySettings(const QVariantMap &values, const QString &key, bool clearKey);
 
 signals:

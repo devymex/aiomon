@@ -108,7 +108,7 @@ void DashboardController::nextDisk()
 }
 
 void DashboardController::checkUpdates() { if (data_) data_->refresh(month_.year()); }
-void DashboardController::reloadHolidays() { if (data_) data_->refresh(month_.year(), true); }
+void DashboardController::refreshData() { if (data_) data_->refresh(month_.year(), true); }
 QString DashboardController::weatherStatus() const { return data_ ? data_->status() : QStringLiteral("未配置天气"); }
 QString DashboardController::serviceDetails() const
 {

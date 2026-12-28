@@ -286,15 +286,19 @@ Window {
         // Windows Qt.Tool removes the taskbar button, while the explicit
         // title/system-menu/close hints retain the native title bar and close
         // button.  Linux uses a regular window so desktop shells provide the
-        // usual move and close affordances.
-        flags: (root.desktopIsWindows ? Qt.Dialog : Qt.Window)
+        // usual move and close affordances on every desktop.
+        flags: Qt.Dialog
              | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
-             | (root.dashboard.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
+             // Keep the visible modal dialog above the always-on-top panel.
+             | Qt.WindowStaysOnTopHint
+             | (root.desktopIsWindows ? Qt.MSWindowsFixedSizeDialogHint : 0)
+        modality: Qt.WindowModal
         title: "Aiomon 设置 / 关于"
         // Keep a deterministic compact client area.  Column.implicitHeight is
         // not reliable for Controls created before the native window is shown
         // on Windows, and can collapse the dialog to its title bar.
         width: 500; height: 500; visible: false
+        // No minimize/maximize buttons and no user resizing.
         minimumWidth: 500; maximumWidth: 500
         minimumHeight: 500; maximumHeight: 500
         function closeSettings() {
@@ -327,7 +331,7 @@ Window {
         Column {
             id: settingsColumn
             x: 20; y: 20; width: parent.width - 40; spacing: 8
-            CheckBox { id: alwaysOnTopBox; text: "请求置顶（Wayland 可能需要手动启用）"; checked: root.dashboard.alwaysOnTop; onToggled: { root.dashboard.alwaysOnTop = checked; settings.scheduleApply() } }
+            CheckBox { id: alwaysOnTopBox; objectName: "settings-always-on-top"; text: "请求置顶（Wayland 可能需要手动启用）"; checked: root.dashboard.alwaysOnTop; onToggled: { root.dashboard.alwaysOnTop = checked; settings.scheduleApply() } }
             Label { text: "面板缩放：" + root.dashboard.panelScale.toFixed(2) }
             Slider { id: scaleSlider; width: parent.width; from: 0.75; to: 2; stepSize: 0.25; value: root.dashboard.panelScale; onMoved: { root.dashboard.panelScale = value; settings.scheduleApply() } }
             Label { text: "背景透明度：" + Math.round(opacitySlider.value * 100) + "%" }
@@ -354,9 +358,8 @@ Window {
             anchors.leftMargin: 20; anchors.rightMargin: 20
             anchors.bottom: parent.bottom; anchors.bottomMargin: 16
             spacing: 8
-            Button { id: updateButton; width: 88; text: "检查更新"; onClicked: root.dashboard.checkUpdates() }
-            Button { id: holidayButton; width: 140; text: "重新获取当年假期"; onClicked: root.dashboard.reloadHolidays() }
-            Item { width: settingsActions.width - updateButton.width - holidayButton.width - closeButton.width - settingsActions.spacing * 3; height: 1 }
+            Button { id: refreshButton; objectName: "settings-refresh-button"; width: 88; text: "刷新数据"; onClicked: root.dashboard.refreshData() }
+            Item { width: settingsActions.width - refreshButton.width - closeButton.width - settingsActions.spacing * 2; height: 1 }
             Button { id: closeButton; objectName: "settings-close-button"; width: 72; text: "关闭"; onClicked: settings.closeSettings() }
         }
     }

@@ -172,13 +172,7 @@ int main(int argc, char *argv[])
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     if (!window)
         return 3;
-    QQuickWindow *settingsWindow = nullptr;
-    for (auto *candidate : QGuiApplication::topLevelWindows()) {
-        if (candidate->objectName() == QStringLiteral("aiomon-settings")) {
-            settingsWindow = qobject_cast<QQuickWindow *>(candidate);
-            break;
-        }
-    }
+    auto *settingsWindow = window->findChild<QQuickWindow *>(QStringLiteral("aiomon-settings"));
     if (!settingsWindow)
         return 3;
     auto applyTopRequest = [window, &controller] {
@@ -190,45 +184,23 @@ int main(int argc, char *argv[])
     applyTopRequest();
     QObject::connect(&controller, &app::DashboardController::alwaysOnTopChanged, window, applyTopRequest);
 
-    const auto placeSettings = [window, settingsWindow, &controller, windows] {
-        settingsWindow->setFlag(Qt::WindowStaysOnTopHint, windows && controller.alwaysOnTop());
-        if (windows) settingsWindow->setFlag(Qt::MSWindowsFixedSizeDialogHint, true);
-        const QSize fixedSize = settingsWindow->size();
-        settingsWindow->setMinimumSize(fixedSize);
-        settingsWindow->setMaximumSize(fixedSize);
+    const auto placeSettings = [window, settingsWindow] {
         if (!settingsWindow->isVisible()) return;
-
-        // Always use the panel's screen.  The settings window may still report
-        // the primary screen while it is being shown at its old/default
-        // position, which was the source of off-screen title bars.
         QScreen *screen = window->screen();
         if (!screen) screen = QGuiApplication::primaryScreen();
         if (!screen) return;
         const QRect area = screen->availableGeometry();
         const QRect frame = settingsWindow->frameGeometry();
         if (frame.isEmpty()) return;
-        const int centeredFrameX = window->x() + (window->width() - frame.width()) / 2;
-        const int centeredFrameY = window->y() + (window->height() - frame.height()) / 2;
-        const int maxFrameX = qMax(area.left(), area.right() - frame.width() + 1);
-        const int maxFrameY = qMax(area.top(), area.bottom() - frame.height() + 1);
-        const int targetFrameX = std::clamp(centeredFrameX, area.left(), maxFrameX);
-        const int targetFrameY = std::clamp(centeredFrameY, area.top(), maxFrameY);
-        // Move by the frame delta rather than assigning a content coordinate;
-        // this accounts for the native title-bar offset on Windows.
-        settingsWindow->setPosition(settingsWindow->x() + targetFrameX - frame.x(),
-            settingsWindow->y() + targetFrameY - frame.y());
+        const int targetX = std::clamp(window->x() + (window->width() - frame.width()) / 2,
+            area.left(), qMax(area.left(), area.right() - frame.width() + 1));
+        const int targetY = std::clamp(window->y() + (window->height() - frame.height()) / 2,
+            area.top(), qMax(area.top(), area.bottom() - frame.height() + 1));
+        settingsWindow->setPosition(settingsWindow->x() + targetX - frame.x(),
+            settingsWindow->y() + targetY - frame.y());
     };
-    const auto scheduleSettingsPlacement = [placeSettings] {
+    QObject::connect(settingsWindow, &QWindow::visibleChanged, settingsWindow, [placeSettings] {
         QTimer::singleShot(0, placeSettings);
-        // The native frame metrics can be finalized one event turn after
-        // visibleChanged on Windows.
-        QTimer::singleShot(50, placeSettings);
-    };
-    QObject::connect(settingsWindow, &QWindow::visibleChanged, settingsWindow, [scheduleSettingsPlacement] {
-        scheduleSettingsPlacement();
-    });
-    QObject::connect(&controller, &app::DashboardController::alwaysOnTopChanged, settingsWindow, [placeSettings] {
-        placeSettings();
     });
 
     const auto fitOnScreen = [window, windows] {

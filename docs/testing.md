@@ -38,6 +38,10 @@ Windows 另有 `aiomon-windows-disk-tests`：在当前测试机枚举真实驱�
 
 完整GUI构建时显式配置 `-DAIOMON_BUILD_GUI_TESTS=ON`，或Windows `tools/build-windows.ps1 -GuiTests`。`aiomon-panel-tests` 实际加载同一QML资源、绘制窗口、核对42格和四档缩放、反复开关设置不发退出信号，并测试设置校验/保存/清除Key、无数据占位、演示无网络、字体加载和DST重复/缺失小时展示。退出时结束采集线程。默认关闭；headless不查找/构建/执行此测试。它不启动真实应用入口，不覆盖托盘和单实例端到端行为，也不是旧版截图像素比较。
 
+设置刷新测试使用固定时钟和合成 HTTP，核对底部仅保留“刷新数据”及“关闭”、按钮位置与实际点击，同时覆盖重新获取当前浏览年份的假期、天气一小时限流、自动检查仍复用假期缓存，以及手动刷新仍遵守假期 Retry-After。
+
+设置窗口测试还覆盖窗口模态属性、没有最大化/最小化按钮、固定尺寸，以及“请求置顶”开关来回切换后对话框仍可见且标志不变；打开后的定位只由可见事件触发，不因置顶开关重新定位。
+
 无显示环境可显式以 `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software` 执行此测试，只能标为资源/渲染辅助冒烟，不能声称 Windows 或 GNOME 桌面行为验收通过；完整功能和Qt Quick Test交互覆盖仍待补齐。
 
 在独立仓库根目录可分别复现 Linux 辅助检查（GUI 编译完成后）：
