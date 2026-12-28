@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ttf binary
+*.png binary
+*.ico binary
+
+# Preserve upstream license text bytes, including original line endings.
+/assets/licenses/** -text -whitespace
+/assets/fonts/QWeather-LICENSE.txt -text -whitespace

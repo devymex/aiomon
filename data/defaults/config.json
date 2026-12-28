@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "scale": 1.0,
+  "alwaysOnTop": false,
+  "cityName": "北京",
+  "latitude": 39.92,
+  "longitude": 116.41,
+  "timeZone": "Asia/Shanghai",
+  "qWeatherHost": ""
+}

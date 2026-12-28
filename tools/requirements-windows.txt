@@ -1,0 +1,3 @@
+# Build bootstrap only, installed into .local/tooling; not application runtime dependencies.
+cmake==4.5.1
+ninja==1.13.2

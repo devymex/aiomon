@@ -1,0 +1,32 @@
+name: Source checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static source and docs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Windows source checks (no compilation)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ci/check-layout.ps1
+      - name: Linux source checks (no compilation)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash ci/check-layout.sh
+      - name: Required documentation and local file links
+        run: python ci/check-docs.py

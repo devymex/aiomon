@@ -1,0 +1,40 @@
+# Build products and private development data.
+/build/
+/dist/
+/.local/
+/out/
+CMakeFiles/
+CMakeCache.txt
+Testing/
+CMakeUserPresets.json
+compile_commands.json
+
+# Editor and operating-system files.
+.vs/
+.vscode/
+.idea/
+*.user
+*.vcxproj*
+*.sln
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Logs, local credentials and accidental in-tree runtime data.
+*.log
+*.log.*
+.env
+.env.*
+!.env.example
+credentials.json
+credentials.json.*
+/config.json
+/cache/
+/logs/
+/.demo-only
+*.pfx
+*.p12
+__pycache__/
+*.pyc
+
