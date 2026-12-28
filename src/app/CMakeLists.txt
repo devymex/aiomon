@@ -13,6 +13,8 @@ qt_add_resources(aiomon aiomon_qml
     PREFIX "/"
     BASE "${PROJECT_SOURCE_DIR}"
     FILES "${PROJECT_SOURCE_DIR}/qml/Main.qml"
+        "${PROJECT_SOURCE_DIR}/qml/WindIcon.qml"
+        "${PROJECT_SOURCE_DIR}/assets/weather/wind-atlas.png"
         "${PROJECT_SOURCE_DIR}/assets/fonts/qweather-icons.ttf"
         "${PROJECT_SOURCE_DIR}/assets/fonts/QWeather-LICENSE.txt"
 )

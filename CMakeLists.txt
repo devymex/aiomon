@@ -25,6 +25,8 @@ add_library(aiomon_core
     src/core/calendar.h
     src/core/format.cpp
     src/core/format.h
+    src/core/wind_icon.cpp
+    src/core/wind_icon.h
 )
 target_link_libraries(aiomon_core PUBLIC Qt6::Core)
 target_include_directories(aiomon_core PUBLIC src)
@@ -71,6 +73,8 @@ if(AIOMON_BUILD_GUI)
     qt_standard_project_setup(REQUIRES 6.8)
 
     add_subdirectory(src/app)
+    # Optional developer tool; the committed atlas needs no runtime generation.
+    add_subdirectory(tools EXCLUDE_FROM_ALL)
 endif()
 
 include(CTest)
@@ -111,7 +115,9 @@ if(AIOMON_BUILD_TESTS)
         add_executable(aiomon-panel-tests tests/qml/test_panel.cpp
             src/app/dashboard_controller.cpp src/app/dashboard_controller.h src/app/dashboard_data.cpp
             src/app/system_sampler.cpp src/app/system_sampler.h)
-        qt_add_resources(aiomon-panel-tests aiomon_test_qml PREFIX "/" FILES qml/Main.qml assets/fonts/qweather-icons.ttf assets/fonts/QWeather-LICENSE.txt)
+        qt_add_resources(aiomon-panel-tests aiomon_test_qml PREFIX "/" FILES
+            qml/Main.qml qml/WindIcon.qml assets/weather/wind-atlas.png
+            assets/fonts/qweather-icons.ttf assets/fonts/QWeather-LICENSE.txt)
         target_link_libraries(aiomon-panel-tests PRIVATE aiomon_core aiomon_platform aiomon_services
             Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Test)
         add_test(NAME aiomon-panel-tests COMMAND aiomon-panel-tests)

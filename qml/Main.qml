@@ -11,7 +11,7 @@ Window {
     required property var dashboard
     required property bool desktopIsWindows
     width: Math.round(500 * root.dashboard.panelScale)
-    height: Math.round(522 * root.dashboard.panelScale)
+    height: Math.round(502 * root.dashboard.panelScale)
     flags: Qt.FramelessWindowHint | (root.desktopIsWindows ? Qt.Tool : Qt.Window)
     color: "transparent"
     visible: false
@@ -26,30 +26,25 @@ Window {
     }
 
     Item {
-        width: 500; height: 522
+        width: 500; height: 502
         scale: root.dashboard.panelScale
         transformOrigin: Item.TopLeft
 
         Rectangle {
             // Fill the complete window.  The previous half-pixel inset made
             // an edge-snapped panel still look 1–2px away from the desktop.
-            x: 0; y: 0; width: 500; height: 522; radius: 15
+            x: 0; y: 0; width: 500; height: 502; radius: 15
             color: Qt.rgba(23/255, 29/255, 36/255, root.dashboard.backgroundOpacity); border.color: "#14FFFFFF"; border.width: 1
         }
         MouseArea {
             anchors.fill: parent
             onPressed: root.dashboard.startWindowMove()
         }
-        Rectangle { x: 199.5; y: 22; width: 1; height: 478; color: "#14FFFFFF" }
-
-        PanelText { x: 18; y: 15; text: "拾日"; color: "#99DEBF" }
-        PanelText { x: 50; y: 18; text: root.dashboard.demoMode ? "演示数据 · DEMO" : "CLOCK / SYSTEM"; color: "#8592A0"; font.family: "Segoe UI"; font.pixelSize: 28 / 3 }
-        PanelText { x: 218; y: 15; text: "拾日"; color: "#99DEBF" }
-        PanelText { x: 251; y: 18; text: "CALENDAR"; color: "#8592A0"; font.family: "Segoe UI"; font.pixelSize: 28 / 3 }
-        TextButton { x: 455; y: 11; text: "⚙"; onClicked: root.openSettings() }
+        Rectangle { x: 199.5; y: 12; width: 1; height: 478; color: "#14FFFFFF" }
 
         Canvas {
-            x: 24; y: 32; width: 152; height: 152
+            objectName: "clock-face"
+            x: 24; y: 12; width: 152; height: 152
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.clearRect(0, 0, width, height)
@@ -67,27 +62,27 @@ Window {
                 }
             }
         }
-        ClockNumber { x: 85; y: 45; text: "12" }
-        ClockNumber { x: 140; y: 100; text: "3" }
-        ClockNumber { x: 85; y: 155; text: "6" }
-        ClockNumber { x: 30; y: 100; text: "9" }
-        Rectangle { x: 75; y: 76; width: 50; height: 64; radius: 7; color: "transparent"; border.color: "#14FFFFFF" }
-        Rectangle { x: 85; y: 107.5; width: 30; height: 1; color: "#14FFFFFF" }
+        ClockNumber { x: 85; y: 25; text: "12" }
+        ClockNumber { x: 140; y: 80; text: "3" }
+        ClockNumber { x: 85; y: 135; text: "6" }
+        ClockNumber { x: 30; y: 80; text: "9" }
+        Rectangle { x: 75; y: 56; width: 50; height: 64; radius: 7; color: "transparent"; border.color: "#14FFFFFF" }
+        Rectangle { x: 85; y: 87.5; width: 30; height: 1; color: "#14FFFFFF" }
         PanelText {
-            x: 76; y: 78.5; width: 48; height: 29
+            x: 76; y: 58.5; width: 48; height: 29
             text: root.dashboard.timeText.split("\n")[0]
             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
             font.family: "Segoe UI Semibold"; font.pixelSize: 24
         }
         PanelText {
-            x: 76; y: 108.5; width: 48; height: 29
+            x: 76; y: 88.5; width: 48; height: 29
             text: root.dashboard.timeText.split("\n")[1] || "--:--"
             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
             font.family: "Segoe UI Semibold"; font.pixelSize: 52 / 3
         }
         Canvas {
             id: hands
-            x: 24; y: 32; width: 152; height: 152
+            x: 24; y: 12; width: 152; height: 152
             function hand(ctx, fraction, length, back, lineWidth, color) {
                 const angle = fraction * Math.PI * 2 - Math.PI / 2
                 ctx.strokeStyle = color; ctx.lineWidth = lineWidth; ctx.lineCap = "round"
@@ -106,29 +101,62 @@ Window {
             Connections { target: root.dashboard; function onChanged() { hands.requestPaint() } }
         }
 
-        SystemRow { y: 200; label: "CPU"; value: root.dashboard.cpuText; series: root.dashboard.metrics.cpuHistory || []; percent: root.dashboard.metrics.cpuPercent ?? -1; hint: root.dashboard.metrics.cpuError || "CPU 总使用率" }
-        SystemRow { y: 271; label: "内存"; value: root.dashboard.memoryText; series: root.dashboard.metrics.memoryHistory || []; percent: root.dashboard.metrics.memoryPercent ?? -1; hint: root.dashboard.metrics.memoryError || "物理内存（Linux: MemTotal - MemAvailable）" }
-        SystemRow { y: 342; label: root.diskDisplayLabel(root.dashboard.metrics.diskLabel); value: root.dashboard.diskText; series: root.dashboard.metrics.diskReadHistory || []; secondSeries: root.dashboard.metrics.diskWriteHistory || []; percent: root.dashboard.metrics.diskPercent ?? -1; autoRange: true; clickLabelOnly: true; hint: (root.dashboard.metrics.diskLabel || "") + "\n" + (root.dashboard.metrics.diskError || "") + "\n可用盘符: " + (root.dashboard.metrics.diskTargets || []).join("、") + "\n点击盘符标签切换监控磁盘"; onClicked: root.dashboard.nextDisk() }
-        SystemRow { y: 429; label: "网络"; value: root.dashboard.networkText; hasBar: false; series: root.dashboard.metrics.rxHistory || []; secondSeries: root.dashboard.metrics.txHistory || []; autoRange: true; hint: root.dashboard.metrics.networkError || "包含局域网流量" }
-        PanelText { x: 18; y: 406; text: "读写"; color: "#8592A0"; font.pixelSize: 32 / 3 }
-        PanelText { x: 18; y: 406; width: 164; horizontalAlignment: Text.AlignRight; text: root.dashboard.metrics.diskRate || "—"; font.pixelSize: 10 }
-        PanelText { x: 18; y: 493; text: "IP"; color: "#8592A0"; font.pixelSize: 32 / 3 }
-        PanelText { x: 38; y: 493; width: 144; horizontalAlignment: Text.AlignRight; text: root.dashboard.metrics.ip || "—"; elide: Text.ElideMiddle; font.pixelSize: 10 }
+        SystemRow { y: 180; label: "CPU"; value: root.dashboard.cpuText; series: root.dashboard.metrics.cpuHistory || []; percent: root.dashboard.metrics.cpuPercent ?? -1; hint: root.dashboard.metrics.cpuError || "CPU 总使用率" }
+        SystemRow { y: 251; label: "内存"; value: root.dashboard.memoryText; series: root.dashboard.metrics.memoryHistory || []; percent: root.dashboard.metrics.memoryPercent ?? -1; hint: root.dashboard.metrics.memoryError || "物理内存（Linux: MemTotal - MemAvailable）" }
+        SystemRow { y: 322; label: root.diskDisplayLabel(root.dashboard.metrics.diskLabel); value: root.dashboard.diskText; series: root.dashboard.metrics.diskReadHistory || []; secondSeries: root.dashboard.metrics.diskWriteHistory || []; percent: root.dashboard.metrics.diskPercent ?? -1; autoRange: true; clickLabelOnly: true; hint: (root.dashboard.metrics.diskLabel || "") + "\n" + (root.dashboard.metrics.diskError || "") + "\n可用盘符: " + (root.dashboard.metrics.diskTargets || []).join("、") + "\n点击盘符标签切换监控磁盘"; onClicked: root.dashboard.nextDisk() }
+        SystemRow { y: 409; label: "网络"; value: root.dashboard.networkText; hasBar: false; series: root.dashboard.metrics.rxHistory || []; secondSeries: root.dashboard.metrics.txHistory || []; autoRange: true; hint: root.dashboard.metrics.networkError || "包含局域网流量" }
+        Item {
+            objectName: "disk-rate-row"
+            x: 18; y: 386; width: 164; height: diskRateLabel.height
+            PanelText {
+                id: diskRateLabel
+                objectName: "disk-rate-label"
+                text: "读写"; color: "#8592A0"; font.pixelSize: 32 / 3
+            }
+            FontMetrics {
+                id: diskRateMetrics
+                font: diskWriteRate.font
+            }
+            PanelText {
+                objectName: "disk-read-rate"
+                anchors.left: diskRateLabel.right; anchors.leftMargin: 6
+                anchors.right: diskRateSeparator.left; anchors.rightMargin: 4
+                horizontalAlignment: Text.AlignRight
+                text: root.dashboard.metrics.diskReadRate || "—"; font.family: "Segoe UI"; font.pixelSize: 10
+            }
+            PanelText {
+                id: diskRateSeparator
+                objectName: "disk-rate-separator"
+                anchors.right: diskWriteRate.left; anchors.rightMargin: 4
+                text: "|"; font.family: "Segoe UI"; font.pixelSize: 10
+            }
+            PanelText {
+                id: diskWriteRate
+                objectName: "disk-write-rate"
+                anchors.right: parent.right
+                width: Math.ceil(Math.max(diskRateMetrics.advanceWidth("XXX.X YiB/s"),
+                                          diskRateMetrics.advanceWidth("1023.9 MiB/s")))
+                horizontalAlignment: Text.AlignRight
+                text: root.dashboard.metrics.diskWriteRate || "—"; font.family: "Segoe UI"; font.pixelSize: 10
+            }
+        }
+        PanelText { x: 18; y: 473; text: "IP"; color: "#8592A0"; font.pixelSize: 32 / 3 }
+        PanelText { x: 38; y: 473; width: 144; horizontalAlignment: Text.AlignRight; text: root.dashboard.metrics.ip || "—"; elide: Text.ElideMiddle; font.pixelSize: 10 }
 
         PanelText {
-            x: 218; y: 41; text: root.dashboard.monthTitle
+            x: 218; y: 21; text: root.dashboard.monthTitle
             font.family: "Segoe UI Semibold"; font.pixelSize: 24
             MouseArea { anchors.fill: parent; onClicked: root.dashboard.goToday() }
         }
-        TextButton { x: 379; y: 42; text: "<"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(-1) }
-        TextButton { x: 411; y: 42; text: ">"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(1) }
-        TextButton { x: 455; y: 42; text: "今"; onClicked: root.dashboard.goToday() }
+        TextButton { x: 379; y: 22; text: "<"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(-1) }
+        TextButton { x: 411; y: 22; text: ">"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(1) }
+        TextButton { x: 455; y: 22; text: "今"; onClicked: root.dashboard.goToday() }
         Repeater {
             model: ["一", "二", "三", "四", "五", "六", "日"]
             PanelText {
                 required property int index
                 required property string modelData
-                x: 217 + index * 38; y: 80; width: 38
+                x: 217 + index * 38; y: 60; width: 38
                 text: modelData; horizontalAlignment: Text.AlignHCenter
                 font.pixelSize: 32 / 3; color: index > 4 ? "#99DEBF" : "#8592A0"
             }
@@ -140,7 +168,7 @@ Window {
                 required property int index
                 required property var modelData
                 objectName: "calendar-day-" + index
-                x: 217 + (index % 7) * 38; y: 101 + Math.floor(index / 7) * 30
+                x: 217 + (index % 7) * 38; y: 81 + Math.floor(index / 7) * 30
                 width: 38; height: 30
                 Rectangle {
                     x: 2; y: 1; width: 34; height: 28; radius: 7
@@ -162,7 +190,7 @@ Window {
 
         Item {
             objectName: "weather-header"
-            x: 218; y: 286; width: 264; height: 23
+            x: 218; y: 266; width: 264; height: 23
             PanelText {
                 id: weatherCity
                 objectName: "weather-city"
@@ -173,18 +201,24 @@ Window {
             }
             PanelText {
                 objectName: "weather-updated"
-                x: weatherCity.width + 8; width: parent.width - x
+                x: weatherCity.width + 8; width: settingsButton.x - 8 - x
                 anchors.baseline: weatherCity.baseline
                 text: root.dashboard.weatherUpdatedText; color: "#8592A0"; font.pixelSize: 9
                 elide: Text.ElideRight
             }
+            TextButton {
+                id: settingsButton
+                objectName: "settings-open-button"
+                anchors.right: parent.right; y: (parent.height - height) / 2
+                text: "⚙"; onClicked: root.openSettings()
+            }
             HoverHandler { id: weatherHeaderHover }
             PlainTip { visible: weatherHeaderHover.hovered; text: root.dashboard.cityName + "\n" + root.dashboard.weatherUpdatedText + "\n" + root.dashboard.weatherStatus }
         }
-        Rectangle { x: 282.5; y: 317; width: 1; height: 59; color: "#14FFFFFF" }
+        Rectangle { x: 282.5; y: 297; width: 1; height: 59; color: "#14FFFFFF" }
         WeatherSlot {
             objectName: "weather-current"
-            x: 217; y: 316
+            x: 217; y: 296
             caption: "当前"; weatherData: root.dashboard.currentWeather
         }
         Repeater {
@@ -193,7 +227,7 @@ Window {
                 required property int index
                 required property var modelData
                 objectName: "weather-forecast-" + index
-                x: 292 + index * 65; y: 316
+                x: 292 + index * 65; y: 296
                 caption: ["今天", "明天", "后天"][index]; weatherData: modelData
             }
         }
@@ -204,23 +238,29 @@ Window {
                 required property int index
                 required property var modelData
                 objectName: "weather-hourly-" + index
-                x: 207 + index * 22; y: 390; width: 22; height: 113
+                x: 207 + index * 22; y: 370; width: 22; height: 113
                 PanelText { width: 22; text: String(hourlySlot.index * 2).padStart(2, "0"); color: "#8592A0"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
                 Rectangle { x: 21.5; y: 20; width: 1; height: 93; color: "#14FFFFFF" }
-                PanelText { y: hourlySlot.modelData.valid ? hourlyCurve.pointY(hourlySlot.modelData.temp) - 390 + 8 : 45; width: 22; text: hourlySlot.modelData.valid ? Math.round(hourlySlot.modelData.temp) + "°" : "—"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
+                PanelText { y: hourlySlot.modelData.valid ? hourlyCurve.pointY(hourlySlot.modelData.temp) - 370 + 8 : 45; width: 22; text: hourlySlot.modelData.valid ? Math.round(hourlySlot.modelData.temp) + "°" : "—"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
                 PanelText { y: 73; width: 22; text: hourlySlot.modelData.glyph; font.family: weatherFont.name; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16 }
-                PanelText { y: 105; width: 22; text: hourlySlot.modelData.power; horizontalAlignment: Text.AlignHCenter; color: "#8592A0"; font.pixelSize: 8 }
+                WindIcon {
+                    objectName: "wind-icon"
+                    width: 22 * 0.7; height: width
+                    x: (parent.width - width) / 2; y: 94 + (22 - height) / 2
+                    column: hourlySlot.modelData.windColumn ?? 18
+                    row: hourlySlot.modelData.windRow ?? 18
+                }
                 HoverHandler { id: hourlyHover }
                 PlainTip { visible: hourlyHover.hovered; text: hourlySlot.modelData.tooltip }
             }
         }
         Canvas {
-            id: hourlyCurve; x: 218; y: 411; width: 264; height: 93
+            id: hourlyCurve; x: 218; y: 391; width: 264; height: 93
             function pointY(temp) {
                 const valid = root.dashboard.hours.filter(h => h.valid).map(h => h.temp)
-                if (valid.length === 0) return 425.5
+                if (valid.length === 0) return 405.5
                 const lo = Math.min(...valid), hi = Math.max(...valid)
-                return hi === lo ? 425.5 : 435 - (temp - lo) / (hi - lo) * 19
+                return hi === lo ? 405.5 : 415 - (temp - lo) / (hi - lo) * 19
             }
             onPaint: {
                 const c = getContext("2d"); c.clearRect(0, 0, width, height)
@@ -228,14 +268,14 @@ Window {
                 let connected = false
                 root.dashboard.hours.forEach((h, i) => {
                     if (!h.valid) { connected = false; return }
-                    if (connected) c.lineTo(i*22, pointY(h.temp)-411); else c.moveTo(i*22, pointY(h.temp)-411)
+                    if (connected) c.lineTo(i*22, pointY(h.temp)-391); else c.moveTo(i*22, pointY(h.temp)-391)
                     connected = true
                 }); c.stroke()
             }
             Connections { target: root.dashboard; function onWeatherChanged() { hourlyCurve.requestPaint() } }
         }
-        Rectangle { x: 218 + 264 * root.dashboard.cityHour / 24; y: 411; width: 1; height: 92; color: "#55D67068" }
-        PanelText { x: 471; y: 390; width: 22; text: "24"; color: "#4A5664"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
+        Rectangle { x: 218 + 264 * root.dashboard.cityHour / 24; y: 391; width: 1; height: 92; color: "#55D67068" }
+        PanelText { x: 471; y: 370; width: 22; text: "24"; color: "#4A5664"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
     }
 
     Window {
@@ -348,20 +388,12 @@ Window {
         required property var weatherData
         width: 64; height: 63
         PanelText { text: weatherSlot.caption; font.pixelSize: 32 / 3 }
-        Canvas {
-            id: wind; x: 28; y: 1; width: 14; height: 14
-            onPaint: {
-                const c = getContext("2d"); c.clearRect(0, 0, 14, 14)
-                c.strokeStyle = "#8592A0"; c.fillStyle = "#8592A0"; c.lineWidth = 1.4
-                if (weatherSlot.weatherData.windIndex >= 0) {
-                    c.save(); c.translate(7, 7); c.rotate(weatherSlot.weatherData.windIndex * Math.PI / 8)
-                    c.beginPath(); c.moveTo(0, -5); c.lineTo(0, 5); c.moveTo(-3, 2); c.lineTo(0, 5); c.lineTo(3, 2); c.stroke(); c.restore()
-                } else if (weatherSlot.weatherData.windVariable) { c.beginPath(); c.arc(7, 7, 2, 0, 2*Math.PI); c.fill() }
-                else { c.beginPath(); c.moveTo(3, 7); c.lineTo(11, 7); c.stroke() }
-            }
-            Connections { target: root.dashboard; function onWeatherChanged() { wind.requestPaint() } }
+        WindIcon {
+            objectName: "wind-icon"
+            x: 30; y: -3
+            column: weatherSlot.weatherData.windColumn ?? 18
+            row: weatherSlot.weatherData.windRow ?? 18
         }
-        PanelText { x: 44; y: 1; text: weatherSlot.weatherData.power || "—"; font.pixelSize: 28 / 3 }
         PanelText { y: 22; width: 54; text: weatherSlot.weatherData.glyph || "—"; font.family: weatherFont.name; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 20 }
         PanelText { x: -5; y: 45; width: 64; text: weatherSlot.weatherData.temperature || "—"; horizontalAlignment: Text.AlignHCenter; color: "#99DEBF"; font.pixelSize: 38 / 3 }
         HoverHandler { id: weatherHover }

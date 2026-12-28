@@ -181,6 +181,9 @@ void DashboardController::applySnapshot(const platform::SystemSnapshot &snapshot
     append(diskWriteHistory_, snapshot.disk.throughputStatus.valid, snapshot.disk.writeBytesPerSecond);
     append(rxHistory_, snapshot.network.status.valid, snapshot.network.receiveBytesPerSecond);
     append(txHistory_, snapshot.network.status.valid, snapshot.network.transmitBytesPerSecond);
+    const auto diskRate = [](qulonglong bytesPerSecond) {
+        return core::formatRate(bytesPerSecond).replace(QStringLiteral(".0 "), QStringLiteral(" "));
+    };
     metrics_ = {{QStringLiteral("cpuHistory"), cpuHistory_}, {QStringLiteral("memoryHistory"), memoryHistory_},
         {QStringLiteral("diskReadHistory"), diskReadHistory_}, {QStringLiteral("diskWriteHistory"), diskWriteHistory_},
         {QStringLiteral("rxHistory"), rxHistory_}, {QStringLiteral("txHistory"), txHistory_},
@@ -189,7 +192,8 @@ void DashboardController::applySnapshot(const platform::SystemSnapshot &snapshot
         {QStringLiteral("diskPercent"), snapshot.disk.status.valid ? diskPercent : -1},
         {QStringLiteral("diskLabel"), diskTarget}, {QStringLiteral("diskTargets"), diskTargets_},
         {QStringLiteral("ip"), snapshot.network.address.isEmpty() ? QStringLiteral("—") : snapshot.network.address},
-        {QStringLiteral("diskRate"), snapshot.disk.throughputStatus.valid ? QStringLiteral("读 %1  写 %2").arg(core::formatRate(snapshot.disk.readBytesPerSecond), core::formatRate(snapshot.disk.writeBytesPerSecond)) : QStringLiteral("—")},
+        {QStringLiteral("diskReadRate"), snapshot.disk.throughputStatus.valid ? diskRate(snapshot.disk.readBytesPerSecond) : QStringLiteral("—")},
+        {QStringLiteral("diskWriteRate"), snapshot.disk.throughputStatus.valid ? diskRate(snapshot.disk.writeBytesPerSecond) : QStringLiteral("—")},
         {QStringLiteral("diskError"), snapshot.disk.status.error + QLatin1Char(' ') + snapshot.disk.throughputStatus.error},
         {QStringLiteral("networkError"), snapshot.network.interfaceName + QLatin1Char(' ') + snapshot.network.status.error},
         {QStringLiteral("cpuError"), snapshot.cpu.status.error}, {QStringLiteral("memoryError"), snapshot.memory.status.error}};

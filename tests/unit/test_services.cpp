@@ -1,4 +1,5 @@
 #include "services/data_service.h"
+#include "core/wind_icon.h"
 #include "platform/counter_rate.h"
 #include "platform/linux/proc_parsers.h"
 #include "services/diagnostic_log.h"
@@ -69,6 +70,32 @@ services::AppConfig config()
 class ServicesTest final : public QObject {
     Q_OBJECT
 private slots:
+    void windAtlasMapping()
+    {
+        const auto directions = QStringLiteral(
+            "n nne ne ene e ese se sse s ssw sw wsw w wnw nw nnw none vrb").split(QLatin1Char(' '));
+        for (int row = 0; row < directions.size(); ++row) {
+            for (int grade = 0; grade <= 17; ++grade) {
+                const auto cell = core::windIconCell(directions[row].toUpper(), QString::number(grade));
+                QCOMPARE(cell.row, row);
+                QCOMPARE(cell.column, grade);
+            }
+        }
+        QCOMPARE(core::windIconCell(" n ", " 2-3 ").column, 3);
+        QCOMPARE(core::windIconCell("ne", "9–10级").column, 10);
+        QCOMPARE(core::windIconCell("vrb", "16～17").column, 17);
+        QCOMPARE(core::windIconCell("none", "0").column, 0);
+        for (const auto &invalid : {"", "—", "-1", "18", "99", "2-18", "4-3", "1.5", "3junk", "1-2-3"}) {
+            const auto cell = core::windIconCell("n", QString::fromUtf8(invalid));
+            QCOMPARE(cell.column, core::WindIconUnknown);
+            QCOMPARE(cell.row, 0); // Missing grade does not lose a known direction.
+        }
+        for (const auto &invalid : {"", "unknown", "north"}) {
+            const auto cell = core::windIconCell(QString::fromUtf8(invalid), "12");
+            QCOMPARE(cell.column, 12); // Missing direction does not lose a known grade.
+            QCOMPARE(cell.row, core::WindIconUnknown);
+        }
+    }
     void parsersAndTimeZones()
     {
         QString error;

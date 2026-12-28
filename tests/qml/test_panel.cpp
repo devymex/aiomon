@@ -1,15 +1,18 @@
 #include "app/dashboard_controller.h"
 #include "app/demo_data.h"
+#include "core/wind_icon.h"
 
 #include <QApplication>
 #include <QOperatingSystemVersion>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QQuickItemGrabResult>
 #include <QQuickWindow>
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFontDatabase>
+#include <QFontMetricsF>
 #include <QLockFile>
 
 class OfflineHttp final : public aiomon::services::HttpClient {
@@ -56,7 +59,91 @@ class PanelTest final : public QObject {
     Q_OBJECT
 
 private slots:
-    void weatherHeaderAndCurrentKeepOtherGeometry()
+    void windAtlasResourceAndRendering()
+    {
+        using namespace aiomon::core;
+        const QImage atlas(QStringLiteral(":/assets/weather/wind-atlas.png"));
+        QVERIFY(!atlas.isNull());
+        QVERIFY(atlas.hasAlphaChannel());
+        QCOMPARE(atlas.size(), QSize(WindIconColumns * WindIconCellSize, WindIconRows * WindIconCellSize));
+        for (int row = 0; row < WindIconRows; ++row) {
+            for (int column = 0; column < WindIconColumns; ++column) {
+                const auto cell = atlas.copy(column * WindIconCellSize, row * WindIconCellSize,
+                                             WindIconCellSize, WindIconCellSize);
+                // Compact padding, but no arrow may spill into an adjacent cell.
+                for (int i = 0; i < WindIconCellSize; ++i) {
+                    QCOMPARE(cell.pixelColor(i, 0).alpha(), 0);
+                    QCOMPARE(cell.pixelColor(i, WindIconCellSize - 1).alpha(), 0);
+                    QCOMPARE(cell.pixelColor(0, i).alpha(), 0);
+                    QCOMPARE(cell.pixelColor(WindIconCellSize - 1, i).alpha(), 0);
+                }
+                // The variable row deliberately has gaps in its ring.
+                if (row != 17) QVERIFY(cell.pixelColor(48, 18).alpha() > 0);
+            }
+        }
+        const auto inkBounds = [&](int column) {
+            QRect bounds;
+            const auto cell = atlas.copy(column * 96, 0, 96, 96);
+            for (int y = 0; y < 96; ++y) for (int x = 0; x < 96; ++x)
+                if (cell.pixelColor(x, y) == QColor("#E8EDF2")) bounds |= QRect(x, y, 1, 1);
+            return bounds;
+        };
+        for (int grade = 0; grade <= 17; ++grade) {
+            const auto bounds = inkBounds(grade);
+            QVERIFY(!bounds.isEmpty());
+            QVERIFY(qAbs(bounds.center().x() - 47.5) <= 1.5);
+            QVERIFY(qAbs(bounds.center().y() - 47.5) <= 1.5);
+        }
+        QVERIFY(inkBounds(9).height() > inkBounds(10).height());
+        QVERIFY(inkBounds(9).width() < inkBounds(10).width());
+        // Cardinal arrows point to the wind source, not the destination.
+        for (int row : {0, 4, 8, 12}) {
+            const auto cell = atlas.copy(9 * WindIconCellSize, row * WindIconCellSize, WindIconCellSize, WindIconCellSize);
+            const QPoint tip = row == 0 ? QPoint(48, 4) : row == 4 ? QPoint(91, 48)
+                : row == 8 ? QPoint(48, 91) : QPoint(4, 48);
+            QVERIFY(cell.pixelColor(tip).alpha() > 0);
+        }
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl(QStringLiteral("qrc:/qml/WindIcon.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QQuickWindow window;
+        window.resize(96, 96);
+        window.setColor(Qt::transparent);
+        QScopedPointer<QObject> object(component.create());
+        auto *icon = qobject_cast<QQuickItem *>(object.data());
+        QVERIFY(icon);
+        icon->setParentItem(window.contentItem());
+        icon->setSize(QSizeF(96, 96));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        for (const auto cell : {windIconCell("n", "9"), windIconCell("sw", "10"), windIconCell("vrb", "17"), WindIconCell{}}) {
+            QVERIFY(icon->setProperty("column", cell.column));
+            QVERIFY(icon->setProperty("row", cell.row));
+            QTRY_COMPARE(icon->property("status").toInt(), 1); // Image.Ready
+            QCOMPARE(icon->property("sourceClipRect").toRectF(), QRectF(cell.column * 96, cell.row * 96, 96, 96));
+            auto grab = icon->grabToImage(QSize(96, 96));
+            QVERIFY(grab);
+            QSignalSpy ready(grab.data(), &QQuickItemGrabResult::ready);
+            QVERIFY(ready.wait());
+            const auto image = grab->image();
+            QVERIFY(!image.isNull());
+            const auto expected = atlas.copy(cell.column * 96, cell.row * 96, 96, 96);
+            // Compare solid digit interiors; tolerate backend rounding at edges.
+            int interiors = 0;
+            for (int y = 20; y < 76; ++y) for (int x = 20; x < 76; ++x) {
+                if (expected.pixelColor(x, y) == QColor("#E8EDF2")) {
+                    const auto actual = image.pixelColor(x, y);
+                    QVERIFY(actual.alpha() > 240);
+                    QVERIFY(qAbs(actual.red() - 232) < 5);
+                    ++interiors;
+                }
+            }
+            QVERIFY(interiors > 20);
+        }
+        window.hide();
+    }
+    void compactHeaderAndWeatherGeometry()
     {
         QTemporaryDir dir;
         const auto paths = aiomon::services::makeAppPaths(dir.path());
@@ -77,7 +164,9 @@ private slots:
         QCOMPARE(controller.weatherUpdatedText(), QStringLiteral("27年12月25日 18:15:30 更新"));
         QCOMPARE(controller.forecasts().size(), 3);
         QCOMPARE(controller.currentWeather().value(QStringLiteral("glyph")).toString(), aiomon::services::iconGlyph(QStringLiteral("100")));
-        QCOMPARE(controller.currentWeather().value(QStringLiteral("windIndex")).toInt(), 10);
+        QCOMPARE(controller.currentWeather().value(QStringLiteral("windRow")).toInt(), 10);
+        QCOMPARE(controller.currentWeather().value(QStringLiteral("windColumn")).toInt(), 3);
+        QCOMPARE(controller.currentWeather().value(QStringLiteral("power")).toString(), QStringLiteral("2-3"));
         QVERIFY(controller.currentWeather().value(QStringLiteral("tooltip")).toString().contains(QStringLiteral("当前天气")));
 
         QQmlApplicationEngine engine;
@@ -101,37 +190,78 @@ private slots:
         auto *city = get(QStringLiteral("weather-city"));
         auto *updated = get(QStringLiteral("weather-updated"));
         auto *current = get(QStringLiteral("weather-current"));
-        QVERIFY(header); QVERIFY(city); QVERIFY(updated); QVERIFY(current);
-        QCOMPARE(header->position(), QPointF(218, 286));
+        auto *settingsButton = get(QStringLiteral("settings-open-button"));
+        QVERIFY(header); QVERIFY(city); QVERIFY(updated); QVERIFY(current); QVERIFY(settingsButton);
+        auto *clockFace = get(QStringLiteral("clock-face"));
+        QVERIFY(clockFace);
+        QCOMPARE(clockFace->position(), QPointF(24, 12));
+        QCOMPARE(clockFace->size(), QSizeF(152, 152));
+        QCOMPARE(header->position(), QPointF(218, 266));
         QCOMPARE(city->property("text").toString(), config.cityName);
         QCOMPARE(updated->property("text").toString(), controller.weatherUpdatedText());
         QVERIFY(!updated->property("truncated").toBool());
         QVERIFY(city->x() + city->width() < updated->x());
+        QCOMPARE(settingsButton->parentItem(), header);
+        QCOMPARE(settingsButton->x() + settingsButton->width(), header->width());
+        QCOMPARE(settingsButton->y() + settingsButton->height() / 2, header->height() / 2);
+        QVERIFY(updated->x() + updated->width() + 8 <= settingsButton->x());
         QVERIFY(header->y() + header->height() < current->y());
-        QCOMPARE(current->position(), QPointF(217, 316));
+        QCOMPARE(current->position(), QPointF(217, 296));
+        const auto checkNoTitle = [](QQuickItem *item, const auto &self) -> bool {
+            const auto text = item->property("text").toString();
+            if (text == QStringLiteral("拾日") || text == QStringLiteral("CLOCK / SYSTEM")
+                || text == QStringLiteral("CALENDAR") || text == QStringLiteral("演示数据 · DEMO")) return false;
+            for (auto *child : item->childItems())
+                if (!self(child, self)) return false;
+            return true;
+        };
+        QVERIFY(checkNoTitle(window->contentItem(), checkNoTitle));
+        const auto checkWind = [&](QQuickItem *slot, int column, int row, qreal size = 22) {
+            auto *icon = find(slot, QStringLiteral("wind-icon"), find);
+            QVERIFY(icon);
+            QTRY_COMPARE(icon->property("status").toInt(), 1);
+            QCOMPARE(icon->property("column").toInt(), column);
+            QCOMPARE(icon->property("row").toInt(), row);
+            QCOMPARE(icon->property("source").toUrl(), QUrl(QStringLiteral("qrc:/assets/weather/wind-atlas.png")));
+            QCOMPARE(icon->size(), QSizeF(size, size));
+        };
+        checkWind(current, 3, 10);
         for (int i = 0; i < 3; ++i) {
             auto *forecast = get(QStringLiteral("weather-forecast-%1").arg(i));
             QVERIFY(forecast);
             QCOMPARE(forecast->position(), QPointF(292 + i * 65, current->y()));
             QCOMPARE(forecast->size(), current->size());
+            checkWind(forecast, 3, 10);
         }
         for (int i = 0; i < 12; ++i) {
             auto *hour = get(QStringLiteral("weather-hourly-%1").arg(i));
             QVERIFY(hour);
-            QCOMPARE(hour->position(), QPointF(207 + i * 22, 390));
+            QCOMPARE(hour->position(), QPointF(207 + i * 22, 370));
             QVERIFY(current->y() + current->height() <= hour->y());
+            const bool valid = controller.hours()[i].toMap().value(QStringLiteral("valid")).toBool();
+            checkWind(hour, valid ? 3 : 18, valid ? 10 : 18, 22 * 0.7);
+            auto *icon = find(hour, QStringLiteral("wind-icon"), find);
+            QVERIFY(icon);
+            QCOMPARE(icon->position() + QPointF(icon->width() / 2, icon->height() / 2), QPointF(11, 105));
         }
         auto *firstDay = get(QStringLiteral("calendar-day-0"));
-        QVERIFY(firstDay); QCOMPARE(firstDay->position(), QPointF(217, 101));
-        QCOMPARE(window->size(), QSize(500, 522));
+        QVERIFY(firstDay); QCOMPARE(firstDay->position(), QPointF(217, 81));
+        QCOMPARE(window->size(), QSize(500, 502));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+            settingsButton->mapToScene(QPointF(settingsButton->width() / 2, settingsButton->height() / 2)).toPoint());
+        auto *settingsWindow = window->findChild<QQuickWindow *>(QStringLiteral("aiomon-settings"));
+        QVERIFY(settingsWindow);
+        QTRY_VERIFY(settingsWindow->isVisible());
+        settingsWindow->close();
+        QTRY_VERIFY(!settingsWindow->isVisible());
         QTest::qWait(150);
         const QString preview = qEnvironmentVariable("AIOMON_WEATHER_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(window->grabWindow().save(preview));
         for (double scale : {1.25, 1.5, 2.0}) {
             controller.setPanelScale(scale);
-            QTRY_COMPARE(window->size(), QSize(qRound(500 * scale), qRound(522 * scale)));
+            QTRY_COMPARE(window->size(), QSize(qRound(500 * scale), qRound(502 * scale)));
             QVERIFY(!updated->property("truncated").toBool());
-            QCOMPARE(current->position(), QPointF(217, 316));
+            QCOMPARE(current->position(), QPointF(217, 296));
         }
         QVERIFY(warnings.isEmpty());
         window->hide();
@@ -225,6 +355,83 @@ private slots:
         QTest::qWait(10);
         QCOMPARE(http.calls, 1); // Holiday only; missing Host prevents weather requests.
     }
+    void diskRateHasFixedSeparator_data()
+    {
+        QTest::addColumn<qulonglong>("readBytes");
+        QTest::addColumn<qulonglong>("writeBytes");
+        QTest::addColumn<bool>("valid");
+        QTest::addColumn<QString>("readText");
+        QTest::addColumn<QString>("writeText");
+        QTest::newRow("example") << 224ULL * 1024 << 1258291ULL << true
+            << QStringLiteral("224 KiB/s") << QStringLiteral("1.2 MiB/s");
+        QTest::newRow("zero") << 0ULL << 0ULL << true
+            << QStringLiteral("0 B/s") << QStringLiteral("0 B/s");
+        QTest::newRow("wide") << 1073636966ULL << 1073636966ULL << true
+            << QStringLiteral("1023.9 MiB/s") << QStringLiteral("1023.9 MiB/s");
+        QTest::newRow("unavailable") << 224ULL * 1024 << 1258291ULL << false
+            << QStringLiteral("—") << QStringLiteral("—");
+    }
+    void diskRateHasFixedSeparator()
+    {
+        QFETCH(qulonglong, readBytes);
+        QFETCH(qulonglong, writeBytes);
+        QFETCH(bool, valid);
+        QFETCH(QString, readText);
+        QFETCH(QString, writeText);
+        class FixedCollector final : public aiomon::platform::SystemCollector {
+        public:
+            aiomon::platform::SystemSnapshot snapshot;
+            aiomon::platform::SystemSnapshot sample() override { return snapshot; }
+        };
+        DashboardController controller(QStringLiteral("测试城市"), nullptr, [=] {
+            auto collector = std::make_unique<FixedCollector>();
+            collector->snapshot.disk.throughputStatus.valid = valid;
+            collector->snapshot.disk.readBytesPerSecond = readBytes;
+            collector->snapshot.disk.writeBytesPerSecond = writeBytes;
+            return collector;
+        });
+        QTRY_COMPARE(controller.metrics().value(QStringLiteral("diskReadRate")).toString(), readText);
+        QCOMPARE(controller.metrics().value(QStringLiteral("diskWriteRate")).toString(), writeText);
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{QStringLiteral("dashboard"), QVariant::fromValue(&controller)},
+            {QStringLiteral("desktopIsWindows"), QOperatingSystemVersion::currentType() == QOperatingSystemVersion::Windows}});
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        engine.load(QUrl(QStringLiteral("qrc:/qml/Main.qml")));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        auto *row = window->findChild<QQuickItem *>(QStringLiteral("disk-rate-row"));
+        auto *label = window->findChild<QQuickItem *>(QStringLiteral("disk-rate-label"));
+        auto *read = window->findChild<QQuickItem *>(QStringLiteral("disk-read-rate"));
+        auto *separator = window->findChild<QQuickItem *>(QStringLiteral("disk-rate-separator"));
+        auto *write = window->findChild<QQuickItem *>(QStringLiteral("disk-write-rate"));
+        QVERIFY(row); QVERIFY(label); QVERIFY(read); QVERIFY(separator); QVERIFY(write);
+        QCOMPARE(row->position(), QPointF(18, 386));
+        QCOMPARE(label->position(), QPointF(0, 0));
+        QCOMPARE(label->property("text").toString(), QStringLiteral("读写"));
+        QCOMPARE(read->property("text").toString(), readText);
+        QCOMPARE(write->property("text").toString(), writeText);
+        QCOMPARE(separator->property("text").toString(), QStringLiteral("|"));
+        QVERIFY(label->width() + 6 <= read->x());
+        QVERIFY(read->implicitWidth() <= read->width());
+        QVERIFY(read->x() + read->width() + 4 <= separator->x());
+        QVERIFY(separator->x() + separator->width() + 4 <= write->x());
+        QCOMPARE(write->x() + write->width(), row->width());
+        const QFontMetricsF font(write->property("font").value<QFont>());
+        QVERIFY(write->width() >= font.horizontalAdvance(QStringLiteral("XXX.X YiB/s")));
+        const auto separatorPosition = separator->position();
+        const auto writePosition = write->position();
+        const auto writeWidth = write->width();
+        for (const auto &text : {QStringLiteral("0 B/s"), QStringLiteral("1.2 MiB/s"),
+                 QStringLiteral("1023.9 MiB/s"), QStringLiteral("999.9 YiB/s"), QStringLiteral("XXX.X YiB/s")}) {
+            QVERIFY(write->setProperty("text", text));
+            QVERIFY(write->implicitWidth() <= write->width());
+            QCOMPARE(separator->position(), separatorPosition);
+            QCOMPARE(write->position(), writePosition);
+            QCOMPARE(write->width(), writeWidth);
+        }
+        QVERIFY(warnings.isEmpty());
+    }
     void diskLabelRotatesMountedVolumes()
     {
         QTemporaryDir dir;
@@ -262,7 +469,7 @@ private slots:
         QVERIFY(window);
         window->show();
         QVERIFY(QTest::qWaitForWindowExposed(window));
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(30, 392));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(30, 372));
         QTRY_COMPARE(controller.metrics().value(QStringLiteral("diskLabel")).toString(), QStringLiteral("D:/"));
         window->hide();
     }
@@ -312,7 +519,7 @@ private slots:
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         QVERIFY(window);
         QCOMPARE(window->width(), 500);
-        QCOMPARE(window->height(), 522);
+        QCOMPARE(window->height(), 502);
         window->show();
         QVERIFY(QTest::qWaitForWindowExposed(window));
         QTest::qWait(100); // Also exercise Canvas paints, not just QML object construction.
@@ -329,7 +536,7 @@ private slots:
         for (const double scale : {1.0, 1.25, 1.5, 2.0}) {
             controller.setPanelScale(scale);
             QTRY_COMPARE(window->width(), qRound(500 * scale));
-            QTRY_COMPARE(window->height(), qRound(522 * scale));
+            QTRY_COMPARE(window->height(), qRound(502 * scale));
             QCOMPARE(countDays(window->contentItem(), countDays), 42);
         }
         controller.moveMonth(-1);

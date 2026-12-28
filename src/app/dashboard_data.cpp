@@ -1,4 +1,5 @@
 #include "app/dashboard_controller.h"
+#include "core/wind_icon.h"
 #include <QJsonDocument>
 #include <QUuid>
 #include <QTimeZone>
@@ -131,42 +132,42 @@ void DashboardController::rebuildWeather()
         if (p.contains(QStringLiteral("pop"))) value += QStringLiteral("  降水概率 %1%").arg(p.value(QStringLiteral("pop")).toInt());
         return value;
     };
-    const QStringList compass = QStringLiteral("n nne ne ene e ese se sse s ssw sw wsw w wnw nw nnw").split(QLatin1Char(' '));
+    const auto setWind = [](QVariantMap &item, const QJsonObject &condition) {
+        const auto power = condition.value(QStringLiteral("power")).toString();
+        const auto cell = core::windIconCell(condition.value(QStringLiteral("wind")).toString(), power);
+        item.insert(QStringLiteral("power"), power.isEmpty() ? QStringLiteral("—") : power);
+        item.insert(QStringLiteral("windColumn"), cell.column);
+        item.insert(QStringLiteral("windRow"), cell.row);
+    };
     const QString attribution = QStringLiteral("\n天气数据：和风天气 https://developer.qweather.com/attribution.html");
     const auto updated = data_ ? data_->weatherUpdatedAt() : QDateTime();
     weatherUpdatedText_ = updated.isValid()
         ? updated.toTimeZone(zone).toString(QStringLiteral("yy年MM月dd日 HH:mm:ss 更新"))
         : QStringLiteral("尚未更新");
     currentWeather_ = {{QStringLiteral("temperature"), QStringLiteral("—")}, {QStringLiteral("glyph"), QStringLiteral("—")},
-        {QStringLiteral("power"), QStringLiteral("—")}, {QStringLiteral("windIndex"), -1}, {QStringLiteral("windVariable"), false},
         {QStringLiteral("tooltip"), data_ ? data_->status(QStringLiteral("current")) : QStringLiteral("暂无实况")}};
+    setWind(currentWeather_, {});
     if (data_ && !data_->current().isEmpty()) {
         const auto current = data_->current();
-        const auto wind = current.value(QStringLiteral("wind")).toString();
         const auto validAt = QDateTime::fromString(current.value(QStringLiteral("time")).toString(), Qt::ISODate).toTimeZone(zone);
         currentWeather_ = {{QStringLiteral("temperature"), QStringLiteral("%1°").arg(qRound(current.value(QStringLiteral("temp")).toDouble()))},
             {QStringLiteral("glyph"), services::iconGlyph(current.value(QStringLiteral("icon")).toString())},
-            {QStringLiteral("power"), current.value(QStringLiteral("power")).toString()},
-            {QStringLiteral("windIndex"), compass.indexOf(wind)},
-            {QStringLiteral("windVariable"), wind == QStringLiteral("vrb") || wind == QStringLiteral("none")},
             {QStringLiteral("tooltip"), QStringLiteral("当前天气 · 数据时间 ") + validAt.toString(Qt::ISODate)
                 + QLatin1Char('\n') + details(current) + QLatin1Char('\n') + data_->status(QStringLiteral("current")) + attribution}};
+        setWind(currentWeather_, current);
     }
     for (int i = 0; i < 3; ++i) {
         const auto date = today.addDays(i);
         QVariantMap item{{QStringLiteral("temperature"), QStringLiteral("—")}, {QStringLiteral("glyph"), QStringLiteral("—")},
-            {QStringLiteral("power"), QStringLiteral("—")}, {QStringLiteral("windIndex"), -1}, {QStringLiteral("windVariable"), false},
             {QStringLiteral("tooltip"), date.toString(Qt::ISODate) + QStringLiteral("\n暂无该日预报")}};
+        setWind(item, {});
         if (data_) for (const auto &v : data_->daily()) {
             const auto d = v.toObject();
             if (d.value(QStringLiteral("date")).toString() != date.toString(Qt::ISODate)) continue;
             const auto day = d.value(QStringLiteral("day")).toObject(), night = d.value(QStringLiteral("night")).toObject();
             item.insert(QStringLiteral("temperature"), QStringLiteral("%1° / %2°").arg(qRound(d.value(QStringLiteral("min")).toDouble())).arg(qRound(d.value(QStringLiteral("max")).toDouble())));
             item.insert(QStringLiteral("glyph"), services::iconGlyph(day.value(QStringLiteral("icon")).toString()));
-            item.insert(QStringLiteral("power"), day.value(QStringLiteral("power")).toString());
-            const auto wind = day.value(QStringLiteral("wind")).toString();
-            item.insert(QStringLiteral("windIndex"), compass.indexOf(wind));
-            item.insert(QStringLiteral("windVariable"), wind == QStringLiteral("vrb") || wind == QStringLiteral("none"));
+            setWind(item, day);
             item.insert(QStringLiteral("tooltip"), date.toString(Qt::ISODate) + QStringLiteral("\n白天 ") + details(day)
                 + QStringLiteral("\n夜间 ") + details(night) + QStringLiteral("\n日出 ") + d.value(QStringLiteral("sunrise")).toString()
                 + QStringLiteral("\n日落 ") + d.value(QStringLiteral("sunset")).toString() + QLatin1Char('\n') + weatherStatus()
@@ -176,7 +177,8 @@ void DashboardController::rebuildWeather()
     }
     for (int i = 0; i < 12; ++i) {
         QVariantMap slot{{QStringLiteral("valid"), false}, {QStringLiteral("temp"), 0}, {QStringLiteral("glyph"), QStringLiteral("—")},
-            {QStringLiteral("power"), QStringLiteral("—")}, {QStringLiteral("tooltip"), QStringLiteral("未缓存该时段预报（非历史实测）")}};
+            {QStringLiteral("tooltip"), QStringLiteral("未缓存该时段预报（非历史实测）")}};
+        setWind(slot, {});
         QStringList tips;
         if (data_) for (const auto &v : data_->hourly()) {
             const auto h = v.toObject();
@@ -187,8 +189,7 @@ void DashboardController::rebuildWeather()
             if (!slot.value(QStringLiteral("valid")).toBool()) {
                 slot.insert(QStringLiteral("valid"), true); slot.insert(QStringLiteral("temp"), h.value(QStringLiteral("temp")).toDouble());
                 slot.insert(QStringLiteral("glyph"), services::iconGlyph(h.value(QStringLiteral("icon")).toString()));
-                const auto power = h.value(QStringLiteral("power")).toString();
-                slot.insert(QStringLiteral("power"), power.isEmpty() ? QStringLiteral("—") : power);
+                setWind(slot, h);
             }
         }
         if (!tips.isEmpty()) slot.insert(QStringLiteral("tooltip"), tips.join(QStringLiteral("\n另一预报时刻：\n")) + QStringLiteral("\n已获取预报，非历史实测\n") + data_->status(QStringLiteral("hourly")));
