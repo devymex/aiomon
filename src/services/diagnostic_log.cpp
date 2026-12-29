@@ -15,7 +15,7 @@ bool appendDiagnostic(const QString &path, LogEvent event, LogEndpoint endpoint,
     QLockFile lock(path + QStringLiteral(".lock"));
     if (!lock.tryLock(0) || QFileInfo(path).isSymLink() || QFileInfo(path + QStringLiteral(".1")).isSymLink()) return false;
     const char *events[] = {"started", "stopped", "request-started", "request-succeeded", "request-failed", "storage-failed"};
-    const char *endpoints[] = {"none", "holiday", "daily", "hourly", "current"};
+    const char *endpoints[] = {"none", "holiday", "daily", "hourly", "current", "city"};
     const auto bytes = QJsonDocument(QJsonObject{{QStringLiteral("time"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
         {QStringLiteral("event"), QString::fromLatin1(events[static_cast<int>(event)])},
         {QStringLiteral("endpoint"), QString::fromLatin1(endpoints[static_cast<int>(endpoint)])},

@@ -49,6 +49,10 @@ QJsonObject holiday()
     return {{"code", 0}, {"holiday", QJsonObject{{"10-01", QJsonObject{{"holiday", true}, {"name", "国庆节"}}},
         {"10-10", QJsonObject{{"holiday", false}, {"name", "补班"}}}}}};
 }
+QJsonObject city(const QString &name = QStringLiteral("海淀"), const QString &parent = QStringLiteral("北京"))
+{
+    return {{"code", "200"}, {"location", QJsonArray{QJsonObject{{"name", name}, {"adm2", parent}}}}};
+}
 class FakeHttp : public services::HttpClient {
 public:
     struct Call { QUrl url; QByteArray key; services::HttpDone done; };
@@ -70,6 +74,65 @@ services::AppConfig config()
 class ServicesTest final : public QObject {
     Q_OBJECT
 private slots:
+    void cityLookupParser()
+    {
+        QString error;
+        auto data = services::parseCityLookup(city(), &error);
+        QVERIFY(error.isEmpty()); QCOMPARE(data.first().toObject().value("name").toString(), QStringLiteral("北京海淀"));
+        data = services::parseCityLookup(city(QStringLiteral("北京")), &error);
+        QVERIFY(error.isEmpty()); QCOMPARE(data.first().toObject().value("name").toString(), QStringLiteral("北京"));
+        data = services::parseCityLookup(city(QStringLiteral("海淀"), {}), &error);
+        QVERIFY(error.isEmpty()); QCOMPARE(data.first().toObject().value("name").toString(), QStringLiteral("海淀"));
+        for (const auto &bad : {QJsonObject{}, QJsonObject{{"code", "404"}, {"location", city().value("location")}},
+                 QJsonObject{{"code", "200"}, {"location", QJsonArray{}}}, city(QString()),
+                 city(QStringLiteral("bad\nname")), city(QString(129, QLatin1Char('a')))}) {
+            QVERIFY(services::parseCityLookup(bad, &error).isEmpty()); QVERIFY(!error.isEmpty());
+        }
+    }
+    void cityLookupCacheLimitsAndStaleResults()
+    {
+        QTemporaryDir dir; const auto paths = services::makeAppPaths(dir.path());
+        auto now = QDateTime::fromString("2026-12-24T00:00:00Z", Qt::ISODate);
+        FakeHttp http; services::DataService service(paths, &http, nullptr, [&] { return now; });
+        auto c = config(); c.longitude = 116.412345; c.latitude = 39.923456;
+        const services::Credentials key{"fake-city-lookup", "city-revision"};
+        service.configure(c, {}); service.lookupCity();
+        QVERIFY(http.calls.isEmpty()); QVERIFY(service.cityLookupMessage().contains(QStringLiteral("Host 和 API Key")));
+        service.configure(c, key); service.lookupCity();
+        QCOMPARE(http.calls.size(), 1); QVERIFY(service.cityLookupBusy());
+        QCOMPARE(http.calls[0].url.scheme(), QStringLiteral("https"));
+        QCOMPARE(http.calls[0].url.host(), c.qWeatherHost);
+        QCOMPARE(http.calls[0].url.path(), QStringLiteral("/geo/v2/city/lookup"));
+        QCOMPARE(QUrlQuery(http.calls[0].url).queryItemValue("location"), QStringLiteral("116.41,39.92"));
+        QCOMPARE(QUrlQuery(http.calls[0].url).queryItemValue("number"), QStringLiteral("1"));
+        QCOMPARE(QUrlQuery(http.calls[0].url).queryItemValue("lang"), QStringLiteral("zh"));
+        QCOMPARE(http.calls[0].key, key.key.toUtf8()); QVERIFY(!http.calls[0].url.toString().contains(key.key));
+        service.lookupCity(); QCOMPARE(http.calls.size(), 1); // In-flight requests are coalesced.
+        http.finish(0, city()); QVERIFY(!service.cityLookupBusy());
+        QCOMPARE(service.cityName(), QStringLiteral("北京海淀")); QVERIFY(!service.weatherUpdatedAt().isValid());
+        FakeHttp otherHttp; services::DataService restarted(paths, &otherHttp, nullptr, [&] { return now; });
+        restarted.configure(c, key); QCOMPARE(restarted.cityName(), service.cityName());
+        QVERIFY(otherHttp.calls.isEmpty()); // Merely loading a cached name does not query.
+        service.lookupCity(); QCOMPARE(http.calls.size(), 2);
+        http.finish(1, {}, 429, "120");
+        QCOMPARE(service.cityName(), QStringLiteral("北京海淀")); // Failed refresh retains this coordinate's name.
+        QVERIFY(service.cityLookupMessage().contains(QStringLiteral("HTTP 429")));
+        restarted.lookupCity(); QVERIFY(otherHttp.calls.isEmpty()); // Retry-After survives restart.
+        auto different = c; different.longitude = 10;
+        restarted.configure(different, {key.key, "different-city-revision"});
+        restarted.lookupCity(); QVERIFY(otherHttp.calls.isEmpty()); // Host/coordinate/key identity cannot bypass it.
+        now = now.addSecs(60); service.lookupCity(); QCOMPARE(http.calls.size(), 2);
+        now = now.addSecs(60); service.lookupCity(); QCOMPARE(http.calls.size(), 3);
+        c.longitude = 121.47; c.latitude = 31.23;
+        service.configure(c, key); QVERIFY(service.cityName().isEmpty()); QVERIFY(!service.cityLookupBusy());
+        http.finish(2, city()); QVERIFY(service.cityName().isEmpty()); // Old coordinate's response cannot update the UI.
+        service.lookupCity(); QCOMPARE(http.calls.size(), 4); // A new coordinate can be queried immediately.
+        http.finish(3, city(QStringLiteral("黄浦"), QStringLiteral("上海")));
+        QCOMPARE(service.cityName(), QStringLiteral("上海黄浦"));
+        for (const auto &file : QDir(paths.cacheDir).entryList({"*.json"}, QDir::Files)) {
+            QFile f(paths.cacheDir + '/' + file); QVERIFY(f.open(QIODevice::ReadOnly)); QVERIFY(!f.readAll().contains(key.key.toUtf8()));
+        }
+    }
     void windAtlasMapping()
     {
         const auto directions = QStringLiteral(
@@ -167,6 +230,45 @@ private slots:
         for (const auto &file : QDir(paths.cacheDir).entryList({"*.json"}, QDir::Files)) {
             QFile f(paths.cacheDir + '/' + file); QVERIFY(f.open(QIODevice::ReadOnly)); QVERIFY(!f.readAll().contains(fake.key.toUtf8()));
         }
+    }
+    void forcedRefreshAndFailureSignals()
+    {
+        QTemporaryDir dir; const auto paths = services::makeAppPaths(dir.path());
+        auto now = QDateTime::fromString("2026-12-24T00:00:00Z", Qt::ISODate);
+        FakeHttp http; services::DataService service(paths, &http, nullptr, [&] { return now; });
+        const services::Credentials key{"fake-forced-refresh-key", "forced-refresh"};
+        service.configure(config(), key);
+        QSignalSpy failures(&service, &services::DataService::requestFailed);
+        service.refresh(2026); http.succeed();
+        const auto oldCurrent = service.current();
+        const auto oldUpdated = service.weatherUpdatedAt();
+        service.refresh(2026); QCOMPARE(http.calls.size(), 4);
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 8);
+        service.refresh(2026, true); service.refresh(2026); QCOMPARE(http.calls.size(), 8); // In-flight batch coalescing.
+        http.finish(4, holiday()); http.finish(5, {}, 401); http.finish(6, {}, 200);
+        auto failed = std::move(http.calls[7].done);
+        failed({0, key.key.toUtf8(), {}, key.key}); // Never surface body/transport-provided secrets.
+        QCOMPARE(failures.size(), 3); QCOMPARE(service.current(), oldCurrent); QCOMPARE(service.weatherUpdatedAt(), oldUpdated);
+        QVERIFY(failures[0][1].toString().contains(QStringLiteral("HTTP 401")));
+        QVERIFY(failures[2][1].toString().contains(QStringLiteral("网络")));
+        for (const auto &failure : failures) QVERIFY(!failure[1].toString().contains(key.key));
+        service.refresh(2026); QCOMPARE(http.calls.size(), 8); // Automatic failure interval is unchanged.
+        now = now.addSecs(1);
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 12); // Can retry immediately after a failure.
+        http.finish(8, holiday()); http.finish(9, {}, 429, "120"); http.finish(10, hourly()); http.finish(11, current());
+        failures.clear();
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 15); // Only daily is blocked by the server, not other endpoints.
+        QCOMPARE(failures.size(), 1); QCOMPARE(failures[0][0].toString(), QStringLiteral("daily"));
+        QVERIFY(failures[0][1].toString().contains(QStringLiteral("服务器要求等待")));
+        http.finish(12, holiday()); http.finish(13, hourly()); http.finish(14, current());
+        now = now.addSecs(120);
+        auto moved = config(); moved.longitude = 121.47;
+        service.configure(moved, key); QVERIFY(service.current().isEmpty());
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 19); // New coordinates can be fetched inside the old local hour.
+        auto movedAgain = moved; movedAgain.longitude = 120.5;
+        service.configure(movedAgain, key); failures.clear();
+        http.finish(15, holiday()); http.finish(16, {}, 503); http.finish(17, {}, 503); http.finish(18, {}, 503);
+        QVERIFY(failures.isEmpty()); QVERIFY(service.current().isEmpty()); // Stale-coordinate failures/data do not affect the new UI.
     }
     void noKeyCorruptionAndOldDataRetention()
     {
@@ -283,22 +385,23 @@ private slots:
         service.refresh(2026); concurrent.refresh(2026); QVERIFY(other.calls.isEmpty());
         http.finish(0, {}, 429, now.addSecs(90000).toString(Qt::RFC2822Date).toLatin1());
         http.finish(1, daily()); http.finish(2, hourly()); http.finish(3, current());
-        service.refresh(2026, true); QCOMPARE(http.calls.size(), 4); // Forced annual fetch still respects Retry-After.
-        now = now.addSecs(3601); service.refresh(2026); QCOMPARE(http.calls.size(), 7);
-        http.finish(4, {}, 200); http.finish(6, current()); // Invalid daily body retains last good data.
-        http.finish(5, {{"hours", QJsonArray{hour("2026-12-24T04:00:00+08:00", 22), hour("2026-12-24T06:00:00+08:00", 23)}}});
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 7); // Forced weather bypasses the local hour, not holiday Retry-After.
+        http.finish(4, daily()); http.finish(5, hourly()); http.finish(6, current());
+        now = now.addSecs(3601); service.refresh(2026); QCOMPARE(http.calls.size(), 10);
+        http.finish(7, {}, 200); http.finish(9, current()); // Invalid daily body retains last good data.
+        http.finish(8, {{"hours", QJsonArray{hour("2026-12-24T04:00:00+08:00", 22), hour("2026-12-24T06:00:00+08:00", 23)}}});
         QCOMPARE(service.hourly().size(), 3); // Retain 02:00 and replace existing 04:00.
         QCOMPARE(service.hourly()[1].toObject().value("temp").toDouble(), 22.0);
         now = QDateTime::fromString("2026-12-24T16:00:01Z", Qt::ISODate); // New city date.
-        service.refresh(2026); QCOMPARE(http.calls.size(), 10);
-        http.finish(7, {}, 503); http.finish(9, current());
-        http.finish(8, {{"hours", QJsonArray{hour("2026-12-24T22:00:00+08:00"), hour("2026-12-25T02:00:00+08:00", 24)}}});
+        service.refresh(2026); QCOMPARE(http.calls.size(), 13);
+        http.finish(10, {}, 503); http.finish(12, current());
+        http.finish(11, {{"hours", QJsonArray{hour("2026-12-24T22:00:00+08:00"), hour("2026-12-25T02:00:00+08:00", 24)}}});
         QCOMPARE(service.hourly().size(), 1); QCOMPARE(service.hourly()[0].toObject().value("temp").toDouble(), 24.0);
         now = QDateTime::fromString("2026-12-25T01:00:00Z", Qt::ISODate);
-        service.refresh(2026, true); QCOMPARE(http.calls.size(), 14); // Holiday and all weather endpoints eligible.
-        http.finish(10, holiday()); http.finish(11, daily()); http.finish(12, hourly()); http.finish(13, current());
-        service.refresh(2027); QCOMPARE(http.calls.size(), 15); // Only explicitly browsed year.
-        http.finish(14, {{"code", 0}, {"holiday", QJsonObject{{"01-01", QJsonObject{{"holiday", true}, {"name", "新年"}}}}}});
+        service.refresh(2026, true); QCOMPARE(http.calls.size(), 17); // Holiday and all weather endpoints eligible.
+        http.finish(13, holiday()); http.finish(14, daily()); http.finish(15, hourly()); http.finish(16, current());
+        service.refresh(2027); QCOMPARE(http.calls.size(), 18); // Only explicitly browsed year.
+        http.finish(17, {{"code", 0}, {"holiday", QJsonObject{{"01-01", QJsonObject{{"holiday", true}, {"name", "新年"}}}}}});
         FakeHttp offline; services::DataService restarted(paths, &offline, nullptr, [&] { return now; });
         restarted.configure(config(), fake); restarted.refresh(2026);
         QVERIFY(restarted.yearKnown(2027)); QVERIFY(offline.calls.isEmpty()); // Adjacent cached year, no request.

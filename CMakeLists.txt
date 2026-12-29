@@ -40,7 +40,7 @@ target_include_directories(aiomon_platform PUBLIC src)
 
 if(WIN32)
     target_sources(aiomon_platform PRIVATE src/platform/windows/windows_system_collector.cpp)
-    target_link_libraries(aiomon_platform PRIVATE iphlpapi pdh ws2_32)
+    target_link_libraries(aiomon_platform PRIVATE iphlpapi pdh psapi ws2_32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(aiomon_platform PRIVATE src/platform/linux/linux_system_collector.cpp)
 else()

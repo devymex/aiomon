@@ -12,7 +12,7 @@ GUI/CLI 使用相同组织名/应用名 `Aiomon`，由 QStandardPaths 选择当�
 | --- | --- |
 | scale | 应用缩放，0.75–2.0 |
 | alwaysOnTop | 请求置顶，布尔值；不保证 Wayland 合成器接受 |
-| cityName | 非空城市显示名，最多128字符 |
+| cityName | 兼容旧配置保留的文本，非空、最多128字符；GUI 忽略此手工显示名，实际地名来自 GeoAPI 缓存，不提供编辑入口 |
 | latitude / longitude | 有限数值，[-90,90] / [-180,180]，保留输入精度 |
 | timeZone | 有效 IANA 时区 ID |
 | qWeatherHost | 空或合法和风子域名，不含协议/端口/路径 |
@@ -38,7 +38,7 @@ Windows 用当前用户 DPAPI、禁止交互保护/解密；默认存放当前�
 
 ## 业务缓存 v1
 
-每个 JSON 文件最多1 MiB。天气文件名为 `current-<identity>.json` / `daily-<identity>.json` / `hourly-<identity>.json`；identity 为坐标（未舍入）、城市时区、Host、revision 的非敏感规范 JSON 的 SHA-256，不包含 Key。假期为 `holiday-<year>.json`。
+每个 JSON 文件最多1 MiB。天气文件名为 `current-<identity>.json` / `daily-<identity>.json` / `hourly-<identity>.json`，地名为 `city-<identity>.json`；identity 为坐标（未舍入）、城市时区、Host、revision 的非敏感规范 JSON 的 SHA-256，不包含 Key。假期为 `holiday-<year>.json`。
 
 公共字段：`schemaVersion=1`、`kind`、`identity`（天气身份或假期年份字符串）、`attemptedAt`、`fetchedAt`（仅有成功时存在）、`nextAttempt`（均为UTC Unix秒）、`data`、`error`（固定安全文案）、`source`（QWeather/Timor）。请求前保存尝试时间；失败只更新错误，保留最近成功数据/成功时间。无成功数据时 `data=[]`。
 
@@ -48,13 +48,14 @@ Windows 用当前用户 DPAPI、禁止交互保护/解密；默认存放当前�
 - 天气条件：`text/icon/wind/power` 字符串（最多256字符），可选 `humidity/pop`（百分数0–100）。缺失条件不生成天气内容。
 - 小时：条件字段及 `time`（绝对 UTC ISO时刻）、`temp`；按瞬间排序/去重，最多96条，仅保留城市今天起到未来3天。新结果同瞬间覆盖旧结果，保留今日已获取预报；旧缓存乱序也会在展示前排序，不合并夏令时的不同瞬间。
 - 当前：条件字段及 `time`（接口 `validTime` 的 UTC 时刻）、`temp`；至多1条，不与小时预报混合。使用 `/weather/v1/current/{latitude}/{longitude}`，保留最近成功实况及成功获取时间；失败不以预报代替。
+- 地名：`name` 为合并后的只读显示名，非空、最多128字符、不含换行/控制字符；至多1条。没有成功结果时为空数组。启动只读取匹配缓存，不因读取而联网查询；GUI 不再使用普通配置中的旧手工名称。
 - 假期：`date`、`holiday` 布尔值、`name`，最多366条。空年度结果不是成功，未知安排不等同于无假期。
 
 读入校验版本、身份、数据类型、边界与重复记录；损坏/新版本文件保留且拒绝更新该文件，并提示先备份后移走。不会把旧城市数据标为新城市，不把旧日期挪成今天。相邻日历年份只读已有有效缓存，不额外请求。
 
 ## 独立持久限流 v1
 
-`current-attempt.json`、`daily-attempt.json`、`hourly-attempt.json` 和 `holiday<year>-attempt.json` 包含 `schemaVersion/attemptedAt/nextAttempt`，响应可补 `retryAfter`（UTC Unix秒）。限流按接口，不按城市/Key；换配置、重启、手动检查不清除。天气尝试后至少3600秒；年度假期失败至少86400秒。成功年度缓存不自动重复下载，明确重取操作可跳过年度普通间隔但不能跳过服务器 Retry-After。
+`current-attempt.json`、`daily-attempt.json`、`hourly-attempt.json`、`city-attempt.json` 和 `holiday<year>-attempt.json` 包含 `schemaVersion/attemptedAt/nextAttempt`，响应可补 `retryAfter`（UTC Unix秒）。调度按接口，不按城市/Key；换配置、重启、手动刷新不删除记录。天气自动检查在尝试后至少等待3600秒；年度假期失败自动等待至少86400秒；地名查询无额外本地间隔。点击更新时间强制请求天气及当前年份的假期，可跳过本地普通间隔，但所有请求都遵守服务器 Retry-After。成功年度缓存不自动重复下载。`nextAttempt` 仍表示自动调度的最早时间，不是禁止手动请求的统一截止时间。
 
 端点锁 `<ledger>.lock` 从尝试写入前持有到响应保存完成，防止同类重叠和 GUI/CLI 并发请求；另一个接口不受其失败影响。先落盘限流再发送；无法保存则不请求。时钟回拨时等待原 nextAttempt，不重置。损坏限流拒绝请求，不能靠覆盖损坏状态绕过限流。原子缓存提交失败会提示；即使成功数据未保存，尝试记录仍保留。不存在自动备份/降级迁移；v1字段不兼容变化须提升版本并另立迁移决策。
 

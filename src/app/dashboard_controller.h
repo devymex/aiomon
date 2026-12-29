@@ -26,8 +26,12 @@ class DashboardController final : public QObject {
     Q_PROPERTY(int minute READ minute NOTIFY changed)
     Q_PROPERTY(int second READ second NOTIFY changed)
     Q_PROPERTY(QString monthTitle READ monthTitle NOTIFY calendarChanged)
+    Q_PROPERTY(int calendarYear READ calendarYear NOTIFY calendarChanged)
+    Q_PROPERTY(int calendarMonth READ calendarMonth NOTIFY calendarChanged)
     Q_PROPERTY(QVariantList days READ days NOTIFY calendarChanged)
     Q_PROPERTY(QString cityName READ cityName NOTIFY weatherChanged)
+    Q_PROPERTY(bool cityLookupBusy READ cityLookupBusy NOTIFY weatherChanged)
+    Q_PROPERTY(QString cityLookupMessage READ cityLookupMessage NOTIFY weatherChanged)
     Q_PROPERTY(QVariantMap metrics READ metrics NOTIFY changed)
     Q_PROPERTY(QVariantList forecasts READ forecasts NOTIFY weatherChanged)
     Q_PROPERTY(QVariantMap currentWeather READ currentWeather NOTIFY weatherChanged)
@@ -58,8 +62,12 @@ public:
     int minute() const { return now_.time().minute(); }
     int second() const { return now_.time().second(); }
     QString monthTitle() const { return month_.toString(QStringLiteral("yyyy / MM")); }
+    int calendarYear() const { return month_.year(); }
+    int calendarMonth() const { return month_.month(); }
     QVariantList days() const { return days_; }
     QString cityName() const { return cityName_; }
+    bool cityLookupBusy() const;
+    QString cityLookupMessage() const;
     QVariantMap metrics() const { return metrics_; }
     QVariantList forecasts() const { return forecasts_; }
     QVariantMap currentWeather() const { return currentWeather_; }
@@ -83,12 +91,12 @@ public slots:
     void moveMonth(int delta);
     void goToday();
     void pickDay(int index);
-    void togglePanel();
     void requestQuit();
     void startWindowMove();
     void nextDisk();
     void checkUpdates();
     void refreshData();
+    void lookupCity(bool onlyIfMissing = false);
     bool applySettings(const QVariantMap &values, const QString &key, bool clearKey);
 
 signals:
@@ -96,10 +104,10 @@ signals:
     void alwaysOnTopChanged();
     void panelScaleChanged();
     void calendarChanged();
-    void showRequested();
     void quitRequested();
     void moveRequested();
     void weatherChanged();
+    void dataError(const QString &message);
     void settingsChanged();
     void diskSelected(const QString &target);
     void networkSelected(const QString &name);
@@ -141,6 +149,7 @@ private:
     QVariantMap currentWeather_;
     QString weatherUpdatedText_;
     QString settingsMessage_;
+    QStringList pendingDataErrors_;
     bool credentialReadFailed_ = false;
     qint64 weatherMinute_ = -1;
     bool demoMode_ = false;

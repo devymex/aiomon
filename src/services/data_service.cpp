@@ -52,8 +52,19 @@ qint64 retryTime(const QByteArray &value, qint64 now)
     const auto date = QDateTime::fromString(QString::fromLatin1(value), Qt::RFC2822Date);
     return date.isValid() ? date.toSecsSinceEpoch() : now;
 }
+bool validCityName(const QString &name)
+{
+    if (name.trimmed().isEmpty() || name.size() > 128) return false;
+    for (const auto ch : name)
+        if (ch.category() == QChar::Other_Control || ch.unicode() == 0x2028 || ch.unicode() == 0x2029) return false;
+    return true;
+}
 bool validNormalized(const QString &kind, const QJsonArray &data, int year)
 {
+    if (kind == QStringLiteral("city"))
+        return data.isEmpty() || (data.size() == 1 && data.first().isObject()
+            && data.first().toObject().value(QStringLiteral("name")).isString()
+            && validCityName(data.first().toObject().value(QStringLiteral("name")).toString()));
     const auto validCondition = [](const QJsonObject &o) {
         for (const auto &key : {QStringLiteral("text"), QStringLiteral("icon"), QStringLiteral("wind"), QStringLiteral("power")})
             if (!o.value(key).isString() || o.value(key).toString().size() > 256) return false;
@@ -86,6 +97,18 @@ bool validNormalized(const QString &kind, const QJsonArray &data, int year)
         }
     }
     return true;
+}
+bool validState(const QJsonObject &state, const QString &kind, const QString &identity, int year)
+{
+    return state.isEmpty() || (state.value(QStringLiteral("kind")).toString() == kind
+        && state.value(QStringLiteral("identity")).toString() == identity
+        && state.value(QStringLiteral("data")).isArray()
+        && validNormalized(kind, state.value(QStringLiteral("data")).toArray(), year)
+        && number(state.value(QStringLiteral("attemptedAt")), 0, 9e15)
+        && (!state.contains(QStringLiteral("fetchedAt")) || number(state.value(QStringLiteral("fetchedAt")), 0, 9e15))
+        && (!state.contains(QStringLiteral("nextAttempt")) || number(state.value(QStringLiteral("nextAttempt")), 0, 9e15))
+        && (!state.contains(QStringLiteral("error")) || (state.value(QStringLiteral("error")).isString()
+            && state.value(QStringLiteral("error")).toString().size() <= 512)));
 }
 } // namespace
 
@@ -225,6 +248,29 @@ QJsonArray parseCurrent(const QJsonObject &response, QString *error)
     return result;
 }
 
+QJsonArray parseCityLookup(const QJsonObject &response, QString *error)
+{
+    error->clear();
+    const auto locations = response.value(QStringLiteral("location")).toArray();
+    if (response.value(QStringLiteral("code")).toString() != QStringLiteral("200") || locations.isEmpty() || locations.size() > 20) {
+        *error = QStringLiteral("地名查询未找到匹配位置或 API 返回错误");
+        return {};
+    }
+    const auto location = locations.first().toObject();
+    const auto name = location.value(QStringLiteral("name")).toString().trimmed();
+    const auto city = location.value(QStringLiteral("adm2")).toString().trimmed();
+    if (!validCityName(name) || (!city.isEmpty() && !validCityName(city))) {
+        *error = QStringLiteral("地名查询返回的名称无效");
+        return {};
+    }
+    const auto displayName = city.isEmpty() || name.startsWith(city) ? name : city + name;
+    if (!validCityName(displayName)) {
+        *error = QStringLiteral("地名查询返回的名称过长");
+        return {};
+    }
+    return {QJsonObject{{QStringLiteral("name"), displayName}}};
+}
+
 QVector<core::HolidayEntry> parseHolidays(const QJsonObject &response, int year, QString *error)
 {
     error->clear();
@@ -268,7 +314,20 @@ void DataService::configure(const AppConfig &config, const Credentials &credenti
     auto publicConfig = QJsonObject{{QStringLiteral("lat"), config.latitude}, {QStringLiteral("lon"), config.longitude},
         {QStringLiteral("zone"), config.timeZone}, {QStringLiteral("host"), config.qWeatherHost}, {QStringLiteral("revision"), credentials.revision}};
     const auto identity = QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(publicConfig).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
-    if (identity_ != identity) { identity_ = identity; ++generation_; daily_ = {}; hourly_ = {}; current_ = {}; states_.clear(); }
+    if (identity_ != identity) {
+        identity_ = identity; ++generation_; daily_ = {}; hourly_ = {}; current_ = {}; states_.clear();
+        cityName_.clear(); cityLookupBusy_ = false;
+        QString error;
+        const auto state = store_->read(statePath(QStringLiteral("city"), 0), &error);
+        if (error.isEmpty() && validState(state, QStringLiteral("city"), identity_, 0)) {
+            states_.insert(QStringLiteral("city"), state);
+            const auto data = state.value(QStringLiteral("data")).toArray();
+            if (!data.isEmpty()) cityName_ = data.first().toObject().value(QStringLiteral("name")).toString();
+        } else {
+            states_[QStringLiteral("city")] = {{QStringLiteral("error"), error.isEmpty()
+                ? QStringLiteral("地名缓存身份或数据结构错误，原文件保留") : error}};
+        }
+    }
 }
 
 QString DataService::statePath(const QString &kind, int year) const
@@ -282,6 +341,7 @@ void DataService::publish(const QString &kind, int year, const QJsonObject &stat
     states_.insert(kind, state);
     const auto data = state.value(QStringLiteral("data")).toArray();
     if (kind == QStringLiteral("daily")) daily_ = data;
+    else if (kind == QStringLiteral("city")) cityName_ = data.isEmpty() ? QString() : data.first().toObject().value(QStringLiteral("name")).toString();
     else if (kind == QStringLiteral("current")) current_ = data.isEmpty() ? QJsonObject() : data.first().toObject();
     else if (kind == QStringLiteral("hourly")) {
         QMap<qint64, QJsonObject> sorted;
@@ -307,9 +367,11 @@ void DataService::publish(const QString &kind, int year, const QJsonObject &stat
     emit changed();
 }
 
-void DataService::refresh(int year, bool reloadHoliday)
+void DataService::refresh(int year, bool force)
 {
     if (!validateConfig(config_).isEmpty()) return;
+    // One refresh batch at a time; repeated clicks join already-running requests.
+    if (force) for (const auto &kind : inFlight_) if (kind != QStringLiteral("city")) return;
     // Adjacent grid years may use already-downloaded data, never extra requests.
     for (const int adjacent : {year - 1, year + 1}) {
         if (!core::Calendar::isSupportedYear(adjacent) || knownYears_.contains(adjacent)) continue;
@@ -320,67 +382,87 @@ void DataService::refresh(int year, bool reloadHoliday)
             && cached.value(QStringLiteral("data")).isArray() && validNormalized(QStringLiteral("holiday"), cached.value(QStringLiteral("data")).toArray(), adjacent))
             publish(QStringLiteral("holiday"), adjacent, cached);
     }
-    request(QStringLiteral("holiday"), year, reloadHoliday);
-    request(QStringLiteral("daily"), year, false);
-    request(QStringLiteral("hourly"), year, false);
-    request(QStringLiteral("current"), year, false);
+    request(QStringLiteral("holiday"), year, force);
+    request(QStringLiteral("daily"), year, force);
+    request(QStringLiteral("hourly"), year, force);
+    request(QStringLiteral("current"), year, force);
     if (!pending_) emit settled();
 }
 
 void DataService::request(const QString &kind, int year, bool force)
 {
     const bool holiday = kind == QStringLiteral("holiday");
+    const bool city = kind == QStringLiteral("city");
     if (holiday && !core::Calendar::isSupportedYear(year)) return;
+    const auto requestKey = holiday ? kind + QString::number(year) : kind;
+    if (inFlight_.contains(requestKey)) return;
+    const auto fail = [this, &kind, force](const QString &message) {
+        states_[kind].insert(QStringLiteral("error"), message);
+        emit changed();
+        if (force) emit requestFailed(kind, message);
+    };
     QString error;
     const QString path = statePath(kind, year);
     auto state = store_->read(path, &error);
-    if (!error.isEmpty()) { states_[kind] = {{QStringLiteral("error"), error}}; emit changed(); return; }
-    if (!state.isEmpty() && (state.value(QStringLiteral("kind")).toString() != kind
-        || state.value(QStringLiteral("identity")).toString() != (holiday ? QString::number(year) : identity_)
-        || !state.value(QStringLiteral("data")).isArray()
-        || !validNormalized(kind, state.value(QStringLiteral("data")).toArray(), year)
-        || !number(state.value(QStringLiteral("attemptedAt")), 0, 9e15)
-        || (state.contains(QStringLiteral("fetchedAt")) && !number(state.value(QStringLiteral("fetchedAt")), 0, 9e15))
-        || (state.contains(QStringLiteral("nextAttempt")) && !number(state.value(QStringLiteral("nextAttempt")), 0, 9e15))
-        || (state.contains(QStringLiteral("error")) && (!state.value(QStringLiteral("error")).isString() || state.value(QStringLiteral("error")).toString().size() > 512)))) {
-        states_[kind] = {{QStringLiteral("error"), QStringLiteral("缓存身份或数据结构错误，原文件保留")}}; emit changed(); return;
+    if (!error.isEmpty()) { fail(error); return; }
+    if (!validState(state, kind, holiday ? QString::number(year) : identity_, year)) {
+        fail(QStringLiteral("缓存身份或数据结构错误，原文件保留")); return;
     }
     publish(kind, year, state);
-    if (!holiday && (credentials_.key.isEmpty() || config_.qWeatherHost.isEmpty())) return;
-    if (!holiday && !validApiKey(credentials_.key)) return;
+    if (!holiday && (credentials_.key.isEmpty() || config_.qWeatherHost.isEmpty())) {
+        if (force) fail(QStringLiteral("请先在设置中配置 Host 和 API Key"));
+        return;
+    }
+    if (!holiday && !validApiKey(credentials_.key)) {
+        if (force) fail(QStringLiteral("API Key 格式无效，请检查设置"));
+        return;
+    }
     if (holiday && !force && !state.value(QStringLiteral("data")).toArray().isEmpty()) return;
-    if (!QDir().mkpath(paths_.cacheDir)) return;
+    if (!QDir().mkpath(paths_.cacheDir)) { fail(QStringLiteral("无法创建缓存目录，未发送请求")); return; }
     // Endpoint-wide lock and attempt ledger survive city/key changes and concurrent CLI/GUI.
     const QString ledgerPath = paths_.cacheDir + QLatin1Char('/') + kind + (holiday ? QString::number(year) : QString()) + QStringLiteral("-attempt.json");
     auto lock = std::make_shared<QLockFile>(ledgerPath + QStringLiteral(".lock"));
-    if (!lock->tryLock(0)) { states_[kind].insert(QStringLiteral("error"), QStringLiteral("另一进程正在更新")); emit changed(); return; }
+    if (!lock->tryLock(0)) { fail(QStringLiteral("另一进程正在更新，请稍后重试")); return; }
     const auto ledger = store_->read(ledgerPath, &error);
     if (!ledger.isEmpty() && (!number(ledger.value(QStringLiteral("nextAttempt")), 0, 9e15)
         || !number(ledger.value(QStringLiteral("attemptedAt")), 0, 9e15)
         || ledger.value(QStringLiteral("nextAttempt")).toDouble() < ledger.value(QStringLiteral("attemptedAt")).toDouble()
         || (ledger.contains(QStringLiteral("retryAfter")) && !number(ledger.value(QStringLiteral("retryAfter")), 0, 9e15))))
         error = QStringLiteral("限流记录无效，已保留；拒绝请求以免绕过限流");
-    if (!error.isEmpty()) { states_[kind].insert(QStringLiteral("error"), error); emit changed(); return; }
-    const qint64 now = now_().toSecsSinceEpoch(), interval = holiday ? 86400 : 3600;
+    if (!error.isEmpty()) { fail(error); return; }
+    const qint64 now = now_().toSecsSinceEpoch(), interval = holiday ? 86400 : city ? 0 : 3600;
     const qint64 next = ledger.value(QStringLiteral("nextAttempt")).toInteger();
-    if (next > now && !(holiday && force && ledger.value(QStringLiteral("retryAfter")).toInteger() <= now)) {
-        states_[kind].insert(QStringLiteral("nextAttempt"), next); emit changed(); return;
+    if (next > now && (!force || ledger.value(QStringLiteral("retryAfter")).toInteger() > now)) {
+        states_[kind].insert(QStringLiteral("nextAttempt"), next);
+        if (force) fail(QStringLiteral("服务器要求等待，请在 %1 后重试")
+            .arg(QDateTime::fromSecsSinceEpoch(ledger.value(QStringLiteral("retryAfter")).toInteger()).toLocalTime()
+                .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
+        else emit changed();
+        return;
     }
     QJsonObject updatedLedger{{QStringLiteral("schemaVersion"), 1}, {QStringLiteral("attemptedAt"), now},
         {QStringLiteral("nextAttempt"), now + interval}};
-    if (!store_->write(ledgerPath, updatedLedger, &error)) { states_[kind].insert(QStringLiteral("error"), error); emit changed(); return; }
+    if (!store_->write(ledgerPath, updatedLedger, &error)) { fail(error); return; }
     state.insert(QStringLiteral("schemaVersion"), 1);
     state.insert(QStringLiteral("kind"), kind);
     state.insert(QStringLiteral("identity"), holiday ? QString::number(year) : identity_);
     if (!state.contains(QStringLiteral("data"))) state.insert(QStringLiteral("data"), QJsonArray());
     state.insert(QStringLiteral("attemptedAt"), now);
     state.insert(QStringLiteral("nextAttempt"), now + interval);
-    if (!store_->write(path, state, &error)) { states_[kind].insert(QStringLiteral("error"), error); emit changed(); return; }
+    if (!store_->write(path, state, &error)) { fail(error); return; }
     const int generation = generation_;
     const auto zone = QTimeZone(config_.timeZone.toUtf8());
     QUrl url;
     if (holiday) url = QUrl(QStringLiteral("https://timor.tech/api/holiday/year/%1/").arg(year));
-    else {
+    else if (city) {
+        url = QUrl(QStringLiteral("https://%1/geo/v2/city/lookup").arg(config_.qWeatherHost));
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("location"), QString::number(config_.longitude, 'f', 2)
+            + QLatin1Char(',') + QString::number(config_.latitude, 'f', 2));
+        query.addQueryItem(QStringLiteral("number"), QStringLiteral("1"));
+        query.addQueryItem(QStringLiteral("lang"), QStringLiteral("zh"));
+        url.setQuery(query);
+    } else {
         url = QUrl(QStringLiteral("https://%1/weather/v1/%2/%3/%4").arg(config_.qWeatherHost, kind,
             QString::number(config_.latitude, 'f', 2), QString::number(config_.longitude, 'f', 2)));
         QUrlQuery query;
@@ -390,26 +472,30 @@ void DataService::request(const QString &kind, int year, bool force)
         query.addQueryItem(QStringLiteral("lang"), QStringLiteral("zh")); url.setQuery(query);
     }
     ++pending_;
-    const auto endpoint = holiday ? LogEndpoint::Holiday : kind == QStringLiteral("daily") ? LogEndpoint::Daily
+    inFlight_.insert(requestKey);
+    const auto endpoint = holiday ? LogEndpoint::Holiday : city ? LogEndpoint::City : kind == QStringLiteral("daily") ? LogEndpoint::Daily
         : kind == QStringLiteral("current") ? LogEndpoint::Current : LogEndpoint::Hourly;
     appendDiagnostic(paths_.logFile, LogEvent::RequestStarted, endpoint);
     states_[kind] = state;
+    if (city) { cityLookupBusy_ = true; emit changed(); }
     http_->get(url, holiday ? QByteArray() : credentials_.key.toUtf8(), this,
-        [this, lock, state, updatedLedger, ledgerPath, path, kind, year, generation, zone, holiday, endpoint](HttpResult response) mutable {
-        QString error = response.error;
+        [this, lock, state, updatedLedger, ledgerPath, path, kind, requestKey, year, generation, zone, holiday, city, endpoint](HttpResult response) mutable {
+        QString error = response.error.isEmpty() ? QString() : QStringLiteral("网络、TLS 或传输失败（可能超时或响应超限）");
         const qint64 now = now_().toSecsSinceEpoch();
         const auto retry = retryTime(response.retryAfter, now);
         updatedLedger.insert(QStringLiteral("nextAttempt"), qMax(updatedLedger.value(QStringLiteral("nextAttempt")).toInteger(), retry));
         updatedLedger.insert(QStringLiteral("retryAfter"), retry);
         state.insert(QStringLiteral("nextAttempt"), updatedLedger.value(QStringLiteral("nextAttempt")));
         QJsonArray data;
-        if (response.status != 200) error = QStringLiteral("HTTP %1，请检查网络、额度或API权限").arg(response.status);
+        if (response.status == 0) error = QStringLiteral("无法连接远端服务或请求超时，请检查网络");
+        else if (response.status != 200) error = QStringLiteral("HTTP %1，请检查网络、额度或 API 权限").arg(response.status);
         if (response.body.size() > MaxBody) error = QStringLiteral("响应超过上限");
         const auto document = QJsonDocument::fromJson(response.body);
         if (error.isEmpty() && !document.isObject()) error = QStringLiteral("响应不是有效JSON对象");
         const auto object = document.object();
         if (error.isEmpty()) {
             if (kind == QStringLiteral("daily")) data = parseDaily(object, zone, &error);
+            else if (city) data = parseCityLookup(object, &error);
             else if (kind == QStringLiteral("current")) data = parseCurrent(object, &error);
             else if (kind == QStringLiteral("hourly")) {
                 const auto fresh = parseHourly(object, &error);
@@ -429,6 +515,9 @@ void DataService::request(const QString &kind, int year, bool force)
                     {QStringLiteral("holiday"), h.kind == core::HolidayKind::Holiday}, {QStringLiteral("name"), h.name}});
             }
         }
+        if (!error.isEmpty() && retry > now)
+            error += QStringLiteral("；服务器要求在 %1 后重试")
+                .arg(QDateTime::fromSecsSinceEpoch(retry).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
         if (error.isEmpty()) {
             state.insert(QStringLiteral("data"), data);
             state.insert(QStringLiteral("fetchedAt"), now);
@@ -441,10 +530,16 @@ void DataService::request(const QString &kind, int year, bool force)
             state.insert(QStringLiteral("error"), storageError);
         appendDiagnostic(paths_.logFile, !storageError.isEmpty() ? LogEvent::StorageFailed : error.isEmpty()
             ? LogEvent::RequestSucceeded : LogEvent::RequestFailed, endpoint, response.status);
-        if (generation == generation_ || holiday) publish(kind, year, state);
+        if (generation == generation_ && city) cityLookupBusy_ = false;
+        if (generation == generation_ || holiday) {
+            publish(kind, year, state);
+            const auto failure = state.value(QStringLiteral("error")).toString();
+            if (!failure.isEmpty()) emit requestFailed(kind, failure);
+        }
         --pending_;
+        inFlight_.remove(requestKey);
         lock->unlock();
-        if (!pending_) emit settled();
+        if (!pending_) { emit changed(); emit settled(); }
     });
 }
 
@@ -458,6 +553,25 @@ QString DataService::status(const QString &kind) const
     const auto age = state.value(QStringLiteral("fetchedAt")).toInteger();
     return !state.value(QStringLiteral("error")).toString().isEmpty() || now_().toSecsSinceEpoch() < age || now_().toSecsSinceEpoch() - age >= 3600
         ? QStringLiteral("缓存") : QStringLiteral("已更新");
+}
+
+void DataService::lookupCity()
+{
+    if (cityLookupBusy_ || !validateConfig(config_).isEmpty()) return;
+    request(QStringLiteral("city"), 0, true);
+    if (!pending_) emit settled();
+}
+
+QString DataService::cityLookupMessage() const
+{
+    if (cityLookupBusy_) return QStringLiteral("正在获取地名…");
+    if (config_.qWeatherHost.isEmpty() || credentials_.key.isEmpty()) return QStringLiteral("请先配置 Host 和 API Key");
+    const auto state = states_.value(QStringLiteral("city"));
+    const auto error = state.value(QStringLiteral("error")).toString();
+    if (!error.isEmpty()) return error;
+    if (state.value(QStringLiteral("nextAttempt")).toInteger() > now_().toSecsSinceEpoch())
+        return QStringLiteral("服务要求稍后重试");
+    return cityName_.isEmpty() ? QStringLiteral("未获取地名") : QString();
 }
 
 QDateTime DataService::weatherUpdatedAt() const

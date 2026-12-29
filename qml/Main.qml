@@ -20,6 +20,10 @@ Window {
 
     FontLoader { id: weatherFont; source: "qrc:/assets/fonts/qweather-icons.ttf" }
     function openSettings() { settings.loadFields(); settings.show(); settings.requestActivate() }
+    Connections {
+        target: root.dashboard
+        function onDataError(message) { requestError.present(message) }
+    }
     function diskDisplayLabel(target) {
         const match = String(target || "").match(/^([A-Za-z]):/)
         return match ? match[1].toUpperCase() + "盘" : (target || "磁盘")
@@ -102,7 +106,7 @@ Window {
         }
 
         SystemRow { y: 180; label: "CPU"; value: root.dashboard.cpuText; series: root.dashboard.metrics.cpuHistory || []; percent: root.dashboard.metrics.cpuPercent ?? -1; hint: root.dashboard.metrics.cpuError || "CPU 总使用率" }
-        SystemRow { y: 251; label: "内存"; value: root.dashboard.memoryText; series: root.dashboard.metrics.memoryHistory || []; percent: root.dashboard.metrics.memoryPercent ?? -1; hint: root.dashboard.metrics.memoryError || "物理内存（Linux: MemTotal - MemAvailable）" }
+        SystemRow { y: 251; label: "内存"; value: root.dashboard.memoryText; series: root.dashboard.metrics.memoryHistory || []; percent: root.dashboard.metrics.memoryPercent ?? -1; hint: root.dashboard.metrics.memoryHint || root.dashboard.metrics.memoryError || "物理内存" }
         SystemRow { y: 322; label: root.diskDisplayLabel(root.dashboard.metrics.diskLabel); value: root.dashboard.diskText; series: root.dashboard.metrics.diskReadHistory || []; secondSeries: root.dashboard.metrics.diskWriteHistory || []; percent: root.dashboard.metrics.diskPercent ?? -1; autoRange: true; clickLabelOnly: true; hint: (root.dashboard.metrics.diskLabel || "") + "\n" + (root.dashboard.metrics.diskError || "") + "\n可用盘符: " + (root.dashboard.metrics.diskTargets || []).join("、") + "\n点击盘符标签切换监控磁盘"; onClicked: root.dashboard.nextDisk() }
         SystemRow { y: 409; label: "网络"; value: root.dashboard.networkText; hasBar: false; series: root.dashboard.metrics.rxHistory || []; secondSeries: root.dashboard.metrics.txHistory || []; autoRange: true; hint: root.dashboard.metrics.networkError || "包含局域网流量" }
         Item {
@@ -144,13 +148,41 @@ Window {
         PanelText { x: 38; y: 473; width: 144; horizontalAlignment: Text.AlignRight; text: root.dashboard.metrics.ip || "—"; elide: Text.ElideMiddle; font.pixelSize: 10 }
 
         PanelText {
-            x: 218; y: 21; text: root.dashboard.monthTitle
-            font.family: "Segoe UI Semibold"; font.pixelSize: 24
-            MouseArea { anchors.fill: parent; onClicked: root.dashboard.goToday() }
+            id: weatherCity
+            objectName: "weather-city"
+            x: 218; y: 21; width: Math.min(implicitWidth, 96); height: 32
+            text: root.dashboard.cityName; color: "#99DEBF"
+            font.pixelSize: calendarYearText.font.pixelSize; font.weight: Font.DemiBold
+            elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
+            HoverHandler { id: cityHover }
+            PlainTip { visible: cityHover.hovered; text: root.dashboard.settings.latitude + ", " + root.dashboard.settings.longitude }
         }
-        TextButton { x: 379; y: 22; text: "<"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(-1) }
-        TextButton { x: 411; y: 22; text: ">"; fontPixels: 76 / 3; onClicked: root.dashboard.moveMonth(1) }
-        TextButton { x: 455; y: 22; text: "今"; onClicked: root.dashboard.goToday() }
+        Row {
+            objectName: "calendar-header"
+            anchors.right: parent.right; anchors.rightMargin: 18
+            y: 21; height: 32; spacing: -10
+            Row {
+                CalendarArrow { objectName: "calendar-year-previous"; label: "上一年"; onClicked: root.dashboard.moveMonth(-12) }
+                PanelText {
+                    id: calendarYearText
+                    objectName: "calendar-year"
+                    width: 56; height: 32; text: root.dashboard.calendarYear
+                    font.family: "Segoe UI Semibold"; font.pixelSize: 24
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                }
+                CalendarArrow { objectName: "calendar-year-next"; label: "下一年"; forward: true; onClicked: root.dashboard.moveMonth(12) }
+            }
+            Row {
+                CalendarArrow { objectName: "calendar-month-previous"; label: "上个月"; onClicked: root.dashboard.moveMonth(-1) }
+                PanelText {
+                    objectName: "calendar-month"
+                    width: 28; height: 32; text: String(root.dashboard.calendarMonth).padStart(2, "0")
+                    font.family: "Segoe UI Semibold"; font.pixelSize: 24
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                }
+                CalendarArrow { objectName: "calendar-month-next"; label: "下个月"; forward: true; onClicked: root.dashboard.moveMonth(1) }
+            }
+        }
         Repeater {
             model: ["一", "二", "三", "四", "五", "六", "日"]
             PanelText {
@@ -189,36 +221,40 @@ Window {
         }
 
         Item {
-            objectName: "weather-header"
-            x: 218; y: 266; width: 264; height: 23
-            PanelText {
-                id: weatherCity
-                objectName: "weather-city"
-                width: Math.min(implicitWidth, 96); height: 23
-                text: root.dashboard.cityName; color: "#99DEBF"
-                font.pixelSize: 16; font.weight: Font.DemiBold
-                elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
-            }
+            objectName: "weather-footer"
+            x: 218; y: 473; width: 264; height: 16
             PanelText {
                 objectName: "weather-updated"
-                x: weatherCity.width + 8; width: settingsButton.x - 8 - x
-                anchors.baseline: weatherCity.baseline
+                anchors.left: parent.left
+                anchors.right: footerBrand.left; anchors.rightMargin: 8
+                height: parent.height
                 text: root.dashboard.weatherUpdatedText; color: "#8592A0"; font.pixelSize: 9
-                elide: Text.ElideRight
+                elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
+                Accessible.role: Accessible.Button
+                Accessible.name: "刷新数据"
+                Accessible.onPressAction: root.dashboard.refreshData()
+                MouseArea {
+                    id: refreshMouse
+                    objectName: "weather-refresh-area"
+                    anchors.fill: parent
+                    hoverEnabled: true; preventStealing: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.dashboard.refreshData()
+                }
+                PlainTip { visible: refreshMouse.containsMouse; text: "点击立即请求天气与当前浏览年份的假期" }
             }
-            TextButton {
-                id: settingsButton
-                objectName: "settings-open-button"
-                anchors.right: parent.right; y: (parent.height - height) / 2
-                text: "⚙"; onClicked: root.openSettings()
+            PanelText {
+                id: footerBrand
+                objectName: "footer-brand"
+                anchors.right: parent.right; height: parent.height
+                text: "Aiomon@devymex"; color: "#8592A0"; font.pixelSize: 9
+                verticalAlignment: Text.AlignVCenter
             }
-            HoverHandler { id: weatherHeaderHover }
-            PlainTip { visible: weatherHeaderHover.hovered; text: root.dashboard.cityName + "\n" + root.dashboard.weatherUpdatedText + "\n" + root.dashboard.weatherStatus }
         }
-        Rectangle { x: 282.5; y: 297; width: 1; height: 59; color: "#14FFFFFF" }
+        Rectangle { objectName: "weather-divider"; x: 282.5; y: 267; width: 1; height: 59; color: "#14FFFFFF" }
         WeatherSlot {
             objectName: "weather-current"
-            x: 217; y: 296
+            x: 217; y: 266
             caption: "当前"; weatherData: root.dashboard.currentWeather
         }
         Repeater {
@@ -227,7 +263,7 @@ Window {
                 required property int index
                 required property var modelData
                 objectName: "weather-forecast-" + index
-                x: 292 + index * 65; y: 296
+                x: 292 + index * 65; y: 266
                 caption: ["今天", "明天", "后天"][index]; weatherData: modelData
             }
         }
@@ -238,10 +274,10 @@ Window {
                 required property int index
                 required property var modelData
                 objectName: "weather-hourly-" + index
-                x: 207 + index * 22; y: 370; width: 22; height: 113
+                x: 207 + index * 22; y: 340; width: 22; height: 113
                 PanelText { width: 22; text: String(hourlySlot.index * 2).padStart(2, "0"); color: "#8592A0"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
                 Rectangle { x: 21.5; y: 20; width: 1; height: 93; color: "#14FFFFFF" }
-                PanelText { y: hourlySlot.modelData.valid ? hourlyCurve.pointY(hourlySlot.modelData.temp) - 370 + 8 : 45; width: 22; text: hourlySlot.modelData.valid ? Math.round(hourlySlot.modelData.temp) + "°" : "—"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
+                PanelText { y: hourlySlot.modelData.valid ? hourlyCurve.y + hourlyCurve.pointY(hourlySlot.modelData.temp) - hourlySlot.y + 8 : 45; width: 22; text: hourlySlot.modelData.valid ? Math.round(hourlySlot.modelData.temp) + "°" : "—"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
                 PanelText { y: 73; width: 22; text: hourlySlot.modelData.glyph; font.family: weatherFont.name; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 16 }
                 WindIcon {
                     objectName: "wind-icon"
@@ -255,12 +291,14 @@ Window {
             }
         }
         Canvas {
-            id: hourlyCurve; x: 218; y: 391; width: 264; height: 93
+            id: hourlyCurve
+            objectName: "weather-hourly-curve"
+            x: 218; y: 361; width: 264; height: 93
             function pointY(temp) {
                 const valid = root.dashboard.hours.filter(h => h.valid).map(h => h.temp)
-                if (valid.length === 0) return 405.5
+                if (valid.length === 0) return 14.5
                 const lo = Math.min(...valid), hi = Math.max(...valid)
-                return hi === lo ? 405.5 : 415 - (temp - lo) / (hi - lo) * 19
+                return hi === lo ? 14.5 : 24 - (temp - lo) / (hi - lo) * 19
             }
             onPaint: {
                 const c = getContext("2d"); c.clearRect(0, 0, width, height)
@@ -268,26 +306,22 @@ Window {
                 let connected = false
                 root.dashboard.hours.forEach((h, i) => {
                     if (!h.valid) { connected = false; return }
-                    if (connected) c.lineTo(i*22, pointY(h.temp)-391); else c.moveTo(i*22, pointY(h.temp)-391)
+                    if (connected) c.lineTo(i*22, pointY(h.temp)); else c.moveTo(i*22, pointY(h.temp))
                     connected = true
                 }); c.stroke()
             }
             Connections { target: root.dashboard; function onWeatherChanged() { hourlyCurve.requestPaint() } }
         }
-        Rectangle { x: 218 + 264 * root.dashboard.cityHour / 24; y: 391; width: 1; height: 92; color: "#55D67068" }
-        PanelText { x: 471; y: 370; width: 22; text: "24"; color: "#4A5664"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
+        Rectangle { objectName: "weather-hourly-cursor"; x: 218 + 264 * root.dashboard.cityHour / 24; y: hourlyCurve.y; width: 1; height: 92; color: "#55D67068" }
+        PanelText { objectName: "weather-hourly-end"; x: 471; y: 340; width: 22; text: "24"; color: "#4A5664"; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 28 / 3 }
     }
 
     Window {
         id: settings
         objectName: "aiomon-settings"
         transientParent: root
-        // Keep the settings window a normal decorated top-level window.  On
-        // Windows Qt.Tool removes the taskbar button, while the explicit
-        // title/system-menu/close hints retain the native title bar and close
-        // button.  Linux uses a regular window so desktop shells provide the
-        // usual move and close affordances on every desktop.
-        flags: Qt.Dialog
+        // Customize the native title bar to include only the system menu and close button.
+        flags: Qt.Dialog | Qt.CustomizeWindowHint
              | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint
              // Keep the visible modal dialog above the always-on-top panel.
              | Qt.WindowStaysOnTopHint
@@ -303,8 +337,14 @@ Window {
         minimumHeight: 500; maximumHeight: 500
         function closeSettings() {
             applyTimer.stop()
-            applyFields()
+            if (applyFields()) root.dashboard.lookupCity(true)
             settings.hide()
+        }
+        Shortcut {
+            sequence: "Esc"
+            context: Qt.WindowShortcut
+            enabled: settings.visible
+            onActivated: settings.closeSettings()
         }
         onClosing: function(close) { close.accepted = true; settings.closeSettings() }
         property bool fieldsReady: false
@@ -312,17 +352,22 @@ Window {
             const s = root.dashboard.settings
             alwaysOnTopBox.checked = s.alwaysOnTop
             scaleSlider.value = s.scale
-            city.text = s.cityName; latitude.text = String(s.latitude); longitude.text = String(s.longitude)
+            latitude.text = String(s.latitude); longitude.text = String(s.longitude)
             zone.text = s.timeZone; host.text = s.qWeatherHost; network.editText = s.networkInterface
             opacitySlider.value = s.backgroundOpacity; apiKey.clear(); clearKey.checked = false
             fieldsReady = true
         }
         function applyFields() {
-            if (!fieldsReady || root.dashboard.demoMode) return
-            root.dashboard.applySettings({cityName: city.text, latitude: latitude.text, longitude: longitude.text,
+            if (!fieldsReady || root.dashboard.demoMode) return false
+            const applied = root.dashboard.applySettings({latitude: latitude.text, longitude: longitude.text,
                 timeZone: zone.text, qWeatherHost: host.text,
                 networkInterface: network.editText, backgroundOpacity: opacitySlider.value}, apiKey.text, clearKey.checked)
             apiKey.clear(); clearKey.checked = false
+            return applied
+        }
+        function lookupCity() {
+            applyTimer.stop()
+            if (applyFields() || root.dashboard.demoMode) root.dashboard.lookupCity()
         }
         function scheduleApply() {
             if (fieldsReady) applyTimer.restart()
@@ -336,11 +381,25 @@ Window {
             Slider { id: scaleSlider; width: parent.width; from: 0.75; to: 2; stepSize: 0.25; value: root.dashboard.panelScale; onMoved: { root.dashboard.panelScale = value; settings.scheduleApply() } }
             Label { text: "背景透明度：" + Math.round(opacitySlider.value * 100) + "%" }
             Slider { id: opacitySlider; width: parent.width; from: 0; to: 1; stepSize: 0.01; onMoved: { root.dashboard.setBackgroundOpacity(value); settings.scheduleApply() } }
-            Label { text: "城市显示名 / 纬度 / 经度" }
-            Row { spacing: 8
-                TextField { id: city; width: 176; placeholderText: "北京"; maximumLength: 128; onEditingFinished: settings.applyFields() }
-                TextField { id: latitude; width: 132; placeholderText: "39.92"; onEditingFinished: settings.applyFields() }
-                TextField { id: longitude; width: 132; placeholderText: "116.41"; onEditingFinished: settings.applyFields() }
+            Label { text: "经度 / 纬度 / 地名（自动查询）" }
+            Row { width: parent.width; spacing: 8
+                TextField { id: longitude; objectName: "settings-longitude"; width: 108; placeholderText: "经度 116.41"; onEditingFinished: settings.applyFields() }
+                TextField { id: latitude; objectName: "settings-latitude"; width: 100; placeholderText: "纬度 39.92"; onEditingFinished: settings.applyFields() }
+                Button {
+                    id: cityLookupButton
+                    objectName: "settings-city-lookup"
+                    width: 88; text: "获取地名"; enabled: !root.dashboard.cityLookupBusy
+                    onClicked: settings.lookupCity()
+                }
+                Label {
+                    objectName: "settings-city-label"
+                    width: parent.width - longitude.width - latitude.width - cityLookupButton.width - parent.spacing * 3
+                    height: cityLookupButton.height; verticalAlignment: Text.AlignVCenter
+                    text: root.dashboard.cityName === "—" ? root.dashboard.cityLookupMessage : root.dashboard.cityName
+                    textFormat: Text.PlainText; elide: Text.ElideRight
+                    HoverHandler { id: cityNameHover }
+                    PlainTip { visible: cityNameHover.hovered; text: root.dashboard.cityLookupMessage || root.dashboard.cityName }
+                }
             }
             Label { text: "IANA 城市时区（时钟/月历仍用系统本地时间）" }
             TextField { id: zone; width: parent.width; placeholderText: "Asia/Shanghai"; onEditingFinished: settings.applyFields() }
@@ -352,15 +411,60 @@ Window {
             Label { text: "监控网卡（用于网络流量；留空使用默认路由）" }
             ComboBox { id: network; width: parent.width; editable: true; model: [""].concat(root.dashboard.settings.interfaces || []); onActivated: settings.applyFields(); onFocusChanged: if (!focus) settings.applyFields() }
         }
-        Row {
-            id: settingsActions
-            anchors.left: parent.left; anchors.right: parent.right
-            anchors.leftMargin: 20; anchors.rightMargin: 20
+        Button {
+            objectName: "settings-close-button"
+            anchors.right: parent.right; anchors.rightMargin: 20
             anchors.bottom: parent.bottom; anchors.bottomMargin: 16
-            spacing: 8
-            Button { id: refreshButton; objectName: "settings-refresh-button"; width: 88; text: "刷新数据"; onClicked: root.dashboard.refreshData() }
-            Item { width: settingsActions.width - refreshButton.width - closeButton.width - settingsActions.spacing * 2; height: 1 }
-            Button { id: closeButton; objectName: "settings-close-button"; width: 72; text: "关闭"; onClicked: settings.closeSettings() }
+            width: 72; text: "关闭"; onClicked: settings.closeSettings()
+        }
+    }
+
+    Window {
+        id: requestError
+        objectName: "request-error-dialog"
+        property string message: ""
+        transientParent: root
+        flags: Qt.Dialog | Qt.CustomizeWindowHint | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+             | Qt.WindowCloseButtonHint | Qt.WindowStaysOnTopHint
+             | (root.desktopIsWindows ? Qt.MSWindowsFixedSizeDialogHint : 0)
+        modality: Qt.WindowModal
+        title: "Aiomon · 数据请求失败"
+        width: 440; height: 260; visible: false
+        minimumWidth: 440; maximumWidth: 440
+        minimumHeight: 260; maximumHeight: 260
+        function present(details) {
+            if (visible) {
+                if (message.indexOf(details) < 0) message += "\n" + details
+            } else {
+                message = details
+                transientParent = settings.visible ? settings : root
+                if (root.desktopIsWindows) {
+                    x = transientParent.x + Math.round((transientParent.width - width) / 2)
+                    y = transientParent.y + Math.round((transientParent.height - height) / 2)
+                }
+                show()
+            }
+            raise(); requestActivate()
+        }
+        onClosing: message = ""
+        Shortcut { sequence: "Esc"; context: Qt.WindowShortcut; enabled: requestError.visible; onActivated: requestError.close() }
+        ScrollView {
+            id: errorScroll
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.bottom: errorClose.top; anchors.margins: 20
+            contentWidth: availableWidth
+            Label {
+                objectName: "request-error-text"
+                width: errorScroll.availableWidth
+                text: requestError.message; textFormat: Text.PlainText; wrapMode: Text.Wrap
+            }
+        }
+        Button {
+            id: errorClose
+            objectName: "request-error-close"
+            anchors.right: parent.right; anchors.rightMargin: 20
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+            width: 72; text: "确定"; onClicked: requestError.close()
         }
     }
 
@@ -377,13 +481,46 @@ Window {
         width: 30; height: 16; color: "#8592A0"; font.family: "Segoe UI"; font.pixelSize: 28 / 3
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
     }
-    component TextButton: Item {
-        property string text
-        property real fontPixels: 32 / 3
+    component CalendarArrow: Item {
+        id: arrow
+        required property string label
+        property bool forward: false
         signal clicked()
-        width: 28; height: 28
-        PanelText { anchors.fill: parent; text: parent.text; font.pixelSize: parent.fontPixels; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; color: "#8592A0" }
-        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: parent.clicked() }
+        width: 16; height: 32
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+        Accessible.onPressAction: arrow.clicked()
+        onForwardChanged: if (arrowIcon) arrowIcon.requestPaint()
+        Canvas {
+            id: arrowIcon
+            objectName: "calendar-arrow-icon"
+            anchors.centerIn: parent
+            anchors.horizontalCenterOffset: arrow.forward ? -4 : 4
+            anchors.verticalCenterOffset: 2
+            width: 12; height: 18
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                ctx.strokeStyle = "#8592A0"
+                ctx.lineWidth = 1.5; ctx.lineCap = "round"; ctx.lineJoin = "round"
+                // Keep a slim 130-degree tip, centered in the unchanged icon bounds.
+                const halfHeight = height / 2 - 1.5
+                const depth = halfHeight / Math.tan(130 * Math.PI / 360)
+                const left = (width - depth) / 2
+                const right = left + depth
+                const edge = arrow.forward ? left : right
+                const tip = arrow.forward ? right : left
+                ctx.beginPath(); ctx.moveTo(edge, 1.5)
+                ctx.lineTo(tip, height / 2); ctx.lineTo(edge, height - 1.5); ctx.stroke()
+            }
+        }
+        MouseArea {
+            objectName: "calendar-arrow-hit-area"
+            anchors.centerIn: arrowIcon
+            width: 14; height: arrow.height
+            cursorShape: Qt.PointingHandCursor
+            onClicked: arrow.clicked()
+        }
     }
     component WeatherSlot: Item {
         id: weatherSlot

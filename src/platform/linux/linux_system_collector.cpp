@@ -103,6 +103,7 @@ private:
         }
         qulonglong total = 0;
         qulonglong available = 0;
+        qulonglong cached = 0;
         bool availableFound = false;
         for (const QString &line : text.split(QLatin1Char('\n'))) {
             const QStringList fields = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
@@ -119,7 +120,8 @@ private:
             else if (fields[0] == QStringLiteral("MemAvailable:")) {
                 available = value;
                 availableFound = true;
-            }
+            } else if (fields[0] == QStringLiteral("Cached:"))
+                cached = value;
         }
         if (total == 0 || !availableFound || available > total) {
             snapshot.memory.status.error = QStringLiteral("/proc/meminfo 缺少有效内存数据");
@@ -127,6 +129,7 @@ private:
         }
         snapshot.memory.totalBytes = total;
         snapshot.memory.usedBytes = total - available;
+        snapshot.memory.cachedBytes = cached;
         snapshot.memory.status.valid = true;
     }
 

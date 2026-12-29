@@ -39,6 +39,8 @@ public:
         };
         if (url.host() == QStringLiteral("timor.tech")) {
             response = {{"code", 0}, {"holiday", QJsonObject{{"01-01", QJsonObject{{"holiday", true}, {"name", "演示假期（非正式安排）"}}}}}};
+        } else if (url.path() == QStringLiteral("/geo/v2/city/lookup")) {
+            response = {{"code", "200"}, {"location", QJsonArray{QJsonObject{{"name", "海淀"}, {"adm2", "北京"}}}}};
         } else if (url.path().contains(QStringLiteral("/daily/"))) {
             QJsonArray days;
             for (int i = 0; i < 3; ++i) days.append(QJsonObject{

@@ -21,6 +21,7 @@ struct MemoryMetrics {
     MetricStatus status;
     qulonglong usedBytes = 0;
     qulonglong totalBytes = 0;
+    qulonglong cachedBytes = 0;
 };
 
 struct DiskMetrics {

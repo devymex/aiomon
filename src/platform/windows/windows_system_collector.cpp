@@ -15,6 +15,7 @@
 #include <iphlpapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <psapi.h>
 
 namespace aiomon::platform {
 namespace {
@@ -127,6 +128,10 @@ private:
         }
         snapshot.memory.totalBytes = memory.ullTotalPhys;
         snapshot.memory.usedBytes = memory.ullTotalPhys - memory.ullAvailPhys;
+        PERFORMANCE_INFORMATION performance{};
+        performance.cb = sizeof(performance);
+        if (GetPerformanceInfo(&performance, sizeof(performance)))
+            snapshot.memory.cachedBytes = static_cast<qulonglong>(performance.SystemCache) * performance.PageSize;
         snapshot.memory.status.valid = true;
     }
 

@@ -194,6 +194,12 @@ void DashboardController::applySnapshot(const platform::SystemSnapshot &snapshot
         {QStringLiteral("ip"), snapshot.network.address.isEmpty() ? QStringLiteral("—") : snapshot.network.address},
         {QStringLiteral("diskReadRate"), snapshot.disk.throughputStatus.valid ? diskRate(snapshot.disk.readBytesPerSecond) : QStringLiteral("—")},
         {QStringLiteral("diskWriteRate"), snapshot.disk.throughputStatus.valid ? diskRate(snapshot.disk.writeBytesPerSecond) : QStringLiteral("—")},
+        {QStringLiteral("memoryHint"), snapshot.memory.status.valid
+            ? QStringLiteral("已使用 %1\n剩余 %2\n页面缓存 %3")
+                  .arg(core::formatBytes(snapshot.memory.usedBytes),
+                       core::formatBytes(snapshot.memory.totalBytes - snapshot.memory.usedBytes),
+                       core::formatBytes(snapshot.memory.cachedBytes))
+            : QString()},
         {QStringLiteral("diskError"), snapshot.disk.status.error + QLatin1Char(' ') + snapshot.disk.throughputStatus.error},
         {QStringLiteral("networkError"), snapshot.network.interfaceName + QLatin1Char(' ') + snapshot.network.status.error},
         {QStringLiteral("cpuError"), snapshot.cpu.status.error}, {QStringLiteral("memoryError"), snapshot.memory.status.error}};
@@ -225,11 +231,6 @@ void DashboardController::setAlwaysOnTop(bool enabled)
     alwaysOnTop_ = enabled;
     emit alwaysOnTopChanged();
     emit changed();
-}
-
-void DashboardController::togglePanel()
-{
-    emit showRequested();
 }
 
 void DashboardController::requestQuit()

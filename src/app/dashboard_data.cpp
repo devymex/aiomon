@@ -7,7 +7,7 @@
 namespace aiomon::app {
 void DashboardController::initialize(const services::AppPaths &paths, const services::AppConfig &config, services::HttpClient *http)
 {
-    paths_ = paths; config_ = config; cityName_ = config.cityName;
+    paths_ = paths; config_ = config;
     credentials_ = services::readCredentials(paths.credentialsFile, &settingsMessage_);
     credentialReadFailed_ = !settingsMessage_.isEmpty();
     setPanelScale(config.scale); setAlwaysOnTop(config.alwaysOnTop);
@@ -15,10 +15,28 @@ void DashboardController::initialize(const services::AppPaths &paths, const serv
     data_ = std::make_unique<services::DataService>(paths_, http, nullptr, nowProvider_);
     data_->configure(config_, credentials_);
     connect(data_.get(), &services::DataService::changed, this, [this] { rebuildCalendar(); rebuildWeather(); });
+    connect(data_.get(), &services::DataService::requestFailed, this, [this](const QString &kind, const QString &message) {
+        const QString label = kind == QStringLiteral("holiday") ? QStringLiteral("节假日")
+            : kind == QStringLiteral("daily") ? QStringLiteral("三日预报")
+            : kind == QStringLiteral("hourly") ? QStringLiteral("小时预报")
+            : kind == QStringLiteral("city") ? QStringLiteral("地名查询") : QStringLiteral("当前天气");
+        const auto failure = label + QStringLiteral("：") + message;
+        if (!pendingDataErrors_.contains(failure)) pendingDataErrors_.append(failure);
+    });
+    connect(data_.get(), &services::DataService::settled, this, [this] {
+        // Defer even synchronous transports so a refresh batch reports once, after all endpoints settle.
+        QTimer::singleShot(0, this, [this] {
+            if (data_->busy() || pendingDataErrors_.isEmpty()) return;
+            const auto message = pendingDataErrors_.join(QLatin1Char('\n'));
+            pendingDataErrors_.clear();
+            emit dataError(message);
+        });
+    });
     connect(&refreshTimer_, &QTimer::timeout, this, &DashboardController::checkUpdates);
     refreshTimer_.start(60000);
     emit diskSelected(config.monitorDrive); emit networkSelected(config.networkInterface);
     checkUpdates();
+    if (demoMode_) lookupCity(true); // Synthetic GeoAPI response, never a network request.
     emit settingsChanged();
 }
 
@@ -30,6 +48,7 @@ services::AppConfig DashboardController::configuration() const
 QVariantMap DashboardController::settings() const
 {
     auto result = services::toJson(configuration()).toVariantMap();
+    result.remove(QStringLiteral("cityName")); // Legacy configuration is not a user-editable display name.
     result.insert(QStringLiteral("keyConfigured"), !credentials_.key.isEmpty());
     result.insert(QStringLiteral("credentialId"), credentials_.revision);
     result.insert(QStringLiteral("diskTargets"), diskTargets_);
@@ -41,7 +60,6 @@ bool DashboardController::applySettings(const QVariantMap &values, const QString
 {
     if (demoMode_) { settingsMessage_ = QStringLiteral("演示模式不保存真实设置或凭据"); emit settingsChanged(); return false; }
     auto next = configuration();
-    next.cityName = values.value(QStringLiteral("cityName")).toString().trimmed();
     bool a = false, b = false, c = false;
     next.latitude = values.value(QStringLiteral("latitude")).toString().toDouble(&a);
     next.longitude = values.value(QStringLiteral("longitude")).toString().toDouble(&b);
@@ -64,16 +82,19 @@ bool DashboardController::applySettings(const QVariantMap &values, const QString
         if (!services::writeCredentials(paths_.credentialsFile, credential, &settingsMessage_)) { emit settingsChanged(); return false; }
         credentials_ = credential;
         credentialReadFailed_ = false;
+        pendingDataErrors_.clear();
         if (data_) data_->configure(config_, credentials_);
     }
     if (!services::writeConfig(paths_.configFile, next, &settingsMessage_)) {
         settingsMessage_ += QStringLiteral("；普通设置未应用。若本次更改 Key，凭据已单独安全保存。");
         emit settingsChanged(); rebuildWeather(); return false;
     }
-    config_ = next; cityName_ = next.cityName;
+    if (config_.latitude != next.latitude || config_.longitude != next.longitude
+        || config_.timeZone != next.timeZone || config_.qWeatherHost != next.qWeatherHost) pendingDataErrors_.clear();
+    config_ = next;
     emit diskSelected(config_.monitorDrive); emit networkSelected(config_.networkInterface);
     if (data_) { data_->configure(config_, credentials_); checkUpdates(); }
-    settingsMessage_ = QStringLiteral("已保存并应用；Key 留空保持原值。天气仍遵守一小时限流。");
+    settingsMessage_ = QStringLiteral("已保存并应用；Key 留空保持原值。自动更新每小时一次，点击更新时间立即请求。");
     emit settingsChanged(); rebuildWeather(); return true;
 }
 
@@ -109,6 +130,15 @@ void DashboardController::nextDisk()
 
 void DashboardController::checkUpdates() { if (data_) data_->refresh(month_.year()); }
 void DashboardController::refreshData() { if (data_) data_->refresh(month_.year(), true); }
+void DashboardController::lookupCity(bool onlyIfMissing)
+{
+    if (data_ && (!onlyIfMissing || data_->cityName().isEmpty())) data_->lookupCity();
+}
+bool DashboardController::cityLookupBusy() const { return data_ && data_->cityLookupBusy(); }
+QString DashboardController::cityLookupMessage() const
+{
+    return data_ ? data_->cityLookupMessage() : QStringLiteral("未获取地名");
+}
 QString DashboardController::weatherStatus() const { return data_ ? data_->status() : QStringLiteral("未配置天气"); }
 QString DashboardController::serviceDetails() const
 {
@@ -123,6 +153,7 @@ double DashboardController::cityHour() const
 
 void DashboardController::rebuildWeather()
 {
+    if (data_) cityName_ = data_->cityName().isEmpty() ? QStringLiteral("—") : data_->cityName();
     const auto zone = QTimeZone(config_.timeZone.toUtf8());
     const auto today = nowProvider_().toTimeZone(zone).date();
     forecasts_.clear(); hours_.clear();
@@ -139,7 +170,6 @@ void DashboardController::rebuildWeather()
         item.insert(QStringLiteral("windColumn"), cell.column);
         item.insert(QStringLiteral("windRow"), cell.row);
     };
-    const QString attribution = QStringLiteral("\n天气数据：和风天气 https://developer.qweather.com/attribution.html");
     const auto updated = data_ ? data_->weatherUpdatedAt() : QDateTime();
     weatherUpdatedText_ = updated.isValid()
         ? updated.toTimeZone(zone).toString(QStringLiteral("yy年MM月dd日 HH:mm:ss 更新"))
@@ -153,7 +183,7 @@ void DashboardController::rebuildWeather()
         currentWeather_ = {{QStringLiteral("temperature"), QStringLiteral("%1°").arg(qRound(current.value(QStringLiteral("temp")).toDouble()))},
             {QStringLiteral("glyph"), services::iconGlyph(current.value(QStringLiteral("icon")).toString())},
             {QStringLiteral("tooltip"), QStringLiteral("当前天气 · 数据时间 ") + validAt.toString(Qt::ISODate)
-                + QLatin1Char('\n') + details(current) + QLatin1Char('\n') + data_->status(QStringLiteral("current")) + attribution}};
+                + QLatin1Char('\n') + details(current)}};
         setWind(currentWeather_, current);
     }
     for (int i = 0; i < 3; ++i) {
@@ -170,14 +200,13 @@ void DashboardController::rebuildWeather()
             setWind(item, day);
             item.insert(QStringLiteral("tooltip"), date.toString(Qt::ISODate) + QStringLiteral("\n白天 ") + details(day)
                 + QStringLiteral("\n夜间 ") + details(night) + QStringLiteral("\n日出 ") + d.value(QStringLiteral("sunrise")).toString()
-                + QStringLiteral("\n日落 ") + d.value(QStringLiteral("sunset")).toString() + QLatin1Char('\n') + weatherStatus()
-                + QStringLiteral("\n天气数据：和风天气 https://developer.qweather.com/attribution.html"));
+                + QStringLiteral("\n日落 ") + d.value(QStringLiteral("sunset")).toString());
         }
         forecasts_.append(item);
     }
     for (int i = 0; i < 12; ++i) {
         QVariantMap slot{{QStringLiteral("valid"), false}, {QStringLiteral("temp"), 0}, {QStringLiteral("glyph"), QStringLiteral("—")},
-            {QStringLiteral("tooltip"), QStringLiteral("未缓存该时段预报（非历史实测）")}};
+            {QStringLiteral("tooltip"), QStringLiteral("未缓存该时段预报")}};
         setWind(slot, {});
         QStringList tips;
         if (data_) for (const auto &v : data_->hourly()) {
@@ -192,7 +221,7 @@ void DashboardController::rebuildWeather()
                 setWind(slot, h);
             }
         }
-        if (!tips.isEmpty()) slot.insert(QStringLiteral("tooltip"), tips.join(QStringLiteral("\n另一预报时刻：\n")) + QStringLiteral("\n已获取预报，非历史实测\n") + data_->status(QStringLiteral("hourly")));
+        if (!tips.isEmpty()) slot.insert(QStringLiteral("tooltip"), tips.join(QStringLiteral("\n另一预报时刻：\n")));
         hours_.append(slot);
     }
     emit weatherChanged();

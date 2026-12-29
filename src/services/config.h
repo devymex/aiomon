@@ -9,7 +9,7 @@ struct AppConfig {
     int schemaVersion = 1;
     double scale = 1.0;
     bool alwaysOnTop = false;
-    QString cityName = QStringLiteral("北京");
+    QString cityName = QStringLiteral("北京"); // Legacy field; GUI display names come from GeoAPI, not this value.
     double latitude = 39.92;
     double longitude = 116.41;
     QString timeZone = QStringLiteral("Asia/Shanghai");

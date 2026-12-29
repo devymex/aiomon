@@ -21,6 +21,7 @@
 #include <QPixmap>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QMouseEvent>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QScreen>
@@ -68,6 +69,31 @@ protected:
 private:
     QQuickWindow *window_ = nullptr;
     bool snapping_ = false;
+};
+
+class WindowMenuFilter final : public QObject {
+public:
+    WindowMenuFilter(QQuickWindow *window, QMenu *menu, QObject *parent = nullptr)
+        : QObject(parent), window_(window), menu_(menu) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched != window_)
+            return QObject::eventFilter(watched, event);
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::RightButton) {
+                menu_->popup(window_->mapToGlobal(mouse->position().toPoint()));
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QQuickWindow *window_ = nullptr;
+    QMenu *menu_ = nullptr;
 };
 
 QIcon trayIcon()
@@ -261,36 +287,24 @@ int main(int argc, char *argv[])
 
     QSystemTrayIcon tray(application.windowIcon());
     tray.setToolTip(QStringLiteral("Aiomon"));
-    QMenu trayMenu;
-    QAction *showAction = trayMenu.addAction(QStringLiteral("隐藏面板"));
-    QAction *topAction = trayMenu.addAction(QStringLiteral("置顶请求"));
-    topAction->setCheckable(true);
-    topAction->setChecked(controller.alwaysOnTop());
-    QAction *settingsAction = trayMenu.addAction(QStringLiteral("设置"));
-    trayMenu.addSeparator();
-    QAction *quitAction = trayMenu.addAction(QStringLiteral("退出"));
-    tray.setContextMenu(&trayMenu);
-    QObject::connect(showAction, &QAction::triggered, window, [window, showPanel] {
-        if (window->isVisible() && QSystemTrayIcon::isSystemTrayAvailable())
-            window->hide();
-        else
-            showPanel();
-    });
-    QObject::connect(window, &QWindow::visibleChanged, showAction, [showAction](bool visible) {
-        showAction->setText(visible ? QStringLiteral("隐藏面板") : QStringLiteral("显示面板"));
-    });
+    QMenu appMenu;
+    QAction *todayAction = appMenu.addAction(QStringLiteral("回到今天"));
+    QAction *settingsAction = appMenu.addAction(QStringLiteral("设置"));
+    appMenu.addSeparator();
+    QAction *quitAction = appMenu.addAction(QStringLiteral("退出"));
+    tray.setContextMenu(&appMenu);
+    WindowMenuFilter windowMenuFilter(window, &appMenu, window);
+    window->installEventFilter(&windowMenuFilter);
     QObject::connect(&tray, &QSystemTrayIcon::activated, window,
                      [showPanel](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::DoubleClick)
             showPanel();
     });
-    QObject::connect(topAction, &QAction::toggled, &controller, &app::DashboardController::setAlwaysOnTop);
-    QObject::connect(&controller, &app::DashboardController::alwaysOnTopChanged, topAction,
-                     [&controller, topAction] { topAction->setChecked(controller.alwaysOnTop()); });
     QObject::connect(settingsAction, &QAction::triggered, window, [window] {
         window->show();
         QMetaObject::invokeMethod(window, "openSettings");
     });
+    QObject::connect(todayAction, &QAction::triggered, &controller, &app::DashboardController::goToday);
     QObject::connect(quitAction, &QAction::triggered, &application, &QApplication::quit);
     QObject::connect(&controller, &app::DashboardController::quitRequested, &application, &QApplication::quit);
     QObject::connect(&controller, &app::DashboardController::moveRequested, window, [window] {
@@ -316,7 +330,7 @@ int main(int argc, char *argv[])
     trayWatch.setInterval(5000);
     QObject::connect(&trayWatch, &QTimer::timeout, window, [&] {
         if (QSystemTrayIcon::isSystemTrayAvailable()) { if (!tray.isVisible()) tray.show(); }
-        else { if (tray.isVisible()) tray.hide(); if (!window->isVisible()) { fitOnScreen(); window->show(); } }
+        else if (tray.isVisible()) tray.hide();
     });
     trayWatch.start();
     window->show();

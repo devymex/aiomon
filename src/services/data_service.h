@@ -44,6 +44,7 @@ public:
 QJsonArray parseDaily(const QJsonObject &response, const QTimeZone &zone, QString *error);
 QJsonArray parseHourly(const QJsonObject &response, QString *error);
 QJsonArray parseCurrent(const QJsonObject &response, QString *error);
+QJsonArray parseCityLookup(const QJsonObject &response, QString *error);
 QVector<core::HolidayEntry> parseHolidays(const QJsonObject &response, int year, QString *error);
 QString iconGlyph(const QString &code);
 QString windArrow(const QString &compass);
@@ -55,7 +56,11 @@ public:
     DataService(const AppPaths &paths, HttpClient *http, QObject *parent = nullptr,
         Now now = [] { return QDateTime::currentDateTimeUtc(); }, const JsonStore *store = nullptr);
     void configure(const AppConfig &config, const Credentials &credentials);
-    void refresh(int year, bool reloadHoliday = false);
+    void refresh(int year, bool force = false);
+    void lookupCity();
+    QString cityName() const { return cityName_; }
+    bool cityLookupBusy() const { return cityLookupBusy_; }
+    QString cityLookupMessage() const;
     QJsonArray daily() const { return daily_; }
     QJsonArray hourly() const { return hourly_; }
     QJsonObject current() const { return current_; }
@@ -69,6 +74,7 @@ public:
 signals:
     void changed();
     void settled();
+    void requestFailed(const QString &kind, const QString &message);
 private:
     void request(const QString &kind, int year, bool force);
     QString statePath(const QString &kind, int year) const;
@@ -85,8 +91,11 @@ private:
     int pending_ = 0;
     QJsonArray daily_, hourly_;
     QJsonObject current_;
+    QString cityName_;
+    bool cityLookupBusy_ = false;
     QVector<core::HolidayEntry> holidays_;
     QSet<int> knownYears_;
     QMap<QString, QJsonObject> states_;
+    QSet<QString> inFlight_;
 };
 } // namespace aiomon::services
